@@ -104,6 +104,19 @@ pub fn t_with(text: &'static str, value: &str) -> String {
     t(text).replacen("{}", value, 1)
 }
 
+/// A file's size as people read it: "12.3 MB", or "12,3 Mo".
+pub fn size(bytes: u64) -> String {
+    let french = FRENCH.load(Ordering::Relaxed);
+    let units = if french { ["o", "Ko", "Mo", "Go", "To"] } else { ["B", "KB", "MB", "GB", "TB"] };
+    let (mut value, mut unit) = (bytes as f64, 0);
+    while value >= 1000. && unit + 1 < units.len() {
+        value /= 1000.;
+        unit += 1;
+    }
+    let number = if unit == 0 || value >= 100. { format!("{value:.0}") } else { format!("{value:.1}") };
+    format!("{} {}", if french { number.replace('.', ",") } else { number }, units[unit])
+}
+
 fn french(text: &str) -> Option<&'static str> {
     Some(match text {
         // Commands
@@ -145,6 +158,7 @@ fn french(text: &str) -> Option<&'static str> {
         "Next Space" => "Espace suivant",
         "Previous Space" => "Espace précédent",
         "Use GNOME Keyring" => "Utiliser GNOME Keyring",
+        "Downloads" => "Téléchargements",
         "Settings" => "Réglages",
         "Quit" => "Quitter",
 
@@ -187,6 +201,19 @@ fn french(text: &str) -> Option<&'static str> {
         "Cut" => "Couper",
         "Copy" => "Copier",
         "Paste" => "Coller",
+
+        // The downloads
+        "No downloads yet" => "Aucun téléchargement pour l'instant",
+        "Open Folder" => "Ouvrir le dossier",
+        "Show in Folder" => "Afficher dans le dossier",
+        "Pause" => "Mettre en pause",
+        "Resume" => "Reprendre",
+        "Try Again" => "Réessayer",
+        "Remove from List" => "Retirer de la liste",
+        "Paused" => "En pause",
+        "Canceled" => "Annulé",
+        "Didn't finish" => "Interrompu",
+        "Moved or deleted" => "Déplacé ou supprimé",
 
         // Messages
         "Your tabs couldn't be saved. Is the disk full?" => "Impossible d'enregistrer vos onglets. Le disque est-il plein ?",
@@ -336,6 +363,13 @@ mod tests {
             let french = french(text).unwrap();
             assert_eq!(french.matches("{}").count(), 1, "{text}");
             assert_eq!(french.contains("{what}"), text.contains("{what}"), "{text}");
+        }
+    }
+
+    #[test]
+    fn sizes() {
+        for (bytes, text) in [(0, "0 B"), (999, "999 B"), (1_500, "1.5 KB"), (12_340_000, "12.3 MB"), (240_000_000, "240 MB"), (3_000_000_000, "3.0 GB")] {
+            assert_eq!(size(bytes), text);
         }
     }
 

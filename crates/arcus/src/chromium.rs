@@ -16,7 +16,8 @@ use std::{
 };
 
 use arcus_core::{
-    Id, downloads,
+    Id,
+    downloads::{self, DownloadState, Progress},
     language::{t, t_with},
     paths::Paths,
     typed_url,
@@ -37,7 +38,8 @@ static OPEN: AtomicUsize = AtomicUsize::new(0);
 
 pub enum Event {
     Page(PageId, PageEvent),
-    Download(DownloadEvent),
+    /// With the page it comes from, and Chromium's number for it, which another profile can use again.
+    Download(PageId, u32, DownloadEvent),
     /// Arcus was started again: what its command line named.
     Relaunched(Vec<String>),
 }
@@ -71,9 +73,8 @@ pub enum PageEvent {
 }
 
 pub enum DownloadEvent {
-    Started(PathBuf),
-    Finished(PathBuf),
-    Failed(PathBuf),
+    Started { url: String, path: PathBuf, total: Option<u64> },
+    Updated(Progress),
 }
 
 /// A question from a page. Dropped unanswered, it is a no.
@@ -268,6 +269,8 @@ pub struct Shared {
     state: Mutex<PageState>,
     area: Mutex<Area>,
     frames: Mutex<Frames>,
+    /// What stops or pauses each download that isn't over.
+    downloads: Mutex<HashMap<u32, DownloadItemCallback>>,
 }
 
 /// What was asked of the page, also before Chromium had it ready.
@@ -351,6 +354,7 @@ impl Page {
             }),
             area: Mutex::new(Area { width: 1024.0, height: 768.0, scale: 1.0 }),
             frames: Mutex::default(),
+            downloads: Mutex::default(),
         }))
     }
 
@@ -478,6 +482,35 @@ impl Page {
         if let Some(host) = self.0.host() {
             // Their own window, with Chromium's frame.
             host.show_dev_tools(Some(&WindowInfo::default()), None, Some(&BrowserSettings::default()), None);
+        }
+    }
+
+    /// Saves what is at the address, as the page would.
+    pub fn download(&self, url: &str) {
+        if let Some(host) = self.0.host() {
+            host.start_download(Some(&CefString::from(url)));
+        }
+    }
+
+    fn running_download(&self, number: u32) -> Option<DownloadItemCallback> {
+        lock(&self.0.downloads).get(&number).cloned()
+    }
+
+    pub fn pause_download(&self, number: u32) {
+        if let Some(download) = self.running_download(number) {
+            download.pause();
+        }
+    }
+
+    pub fn resume_download(&self, number: u32) {
+        if let Some(download) = self.running_download(number) {
+            download.resume();
+        }
+    }
+
+    pub fn cancel_download(&self, number: u32) {
+        if let Some(download) = self.running_download(number) {
+            download.cancel();
         }
     }
 
@@ -1032,6 +1065,15 @@ wrap_request_handler! {
     }
 }
 
+pub fn downloads_folder() -> PathBuf {
+    dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir)
+}
+
+/// Chromium counts in signed numbers, and has 0 for a size it doesn't know.
+fn known_size(bytes: i64) -> Option<u64> {
+    u64::try_from(bytes).ok().filter(|bytes| *bytes > 0)
+}
+
 wrap_download_handler! {
     struct PageDownloads {
         page: Arc<Shared>,
@@ -1042,30 +1084,47 @@ wrap_download_handler! {
             1
         }
 
-        fn on_before_download(&self, _browser: Option<&mut Browser>, _item: Option<&mut DownloadItem>, suggested_name: Option<&CefString>, callback: Option<&mut BeforeDownloadCallback>) -> i32 {
-            let Some(callback) = callback else { return 0 };
-            let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
-            let destination = downloads::destination(&folder, &given(suggested_name), |path| path.exists());
-            callback.cont(Some(&path_text(&destination)), 0);
-            let _ = self.page.events.unbounded_send(Event::Download(DownloadEvent::Started(destination)));
+        fn on_before_download(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>, suggested_name: Option<&CefString>, callback: Option<&mut BeforeDownloadCallback>) -> i32 {
+            let (Some(item), Some(callback)) = (item, callback) else { return 0 };
+            let path = downloads::destination(&downloads_folder(), &given(suggested_name), |path| path.exists());
+            let place = path_text(&path);
+            // Told before it goes on, so that no news of it comes first.
+            let event = DownloadEvent::Started { url: owned(&item.url()), path, total: known_size(item.total_bytes()) };
+            let _ = self.page.events.unbounded_send(Event::Download(self.page.id, item.id(), event));
+            callback.cont(Some(&place), 0);
             1
         }
 
-        fn on_download_updated(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>, _callback: Option<&mut DownloadItemCallback>) {
+        fn on_download_updated(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>, callback: Option<&mut DownloadItemCallback>) {
             let Some(item) = item else { return };
-            let path = PathBuf::from(owned(&item.full_path()));
-            // Chromium also reports a download before it has a place to go.
-            if path.as_os_str().is_empty() {
-                return;
-            }
-            let event = if item.is_complete() != 0 {
-                DownloadEvent::Finished(path)
-            } else if item.is_interrupted() != 0 || item.is_canceled() != 0 {
-                DownloadEvent::Failed(path)
+            let state = if item.is_complete() != 0 {
+                DownloadState::Finished
+            } else if item.is_canceled() != 0 {
+                DownloadState::Canceled
+            } else if item.is_interrupted() != 0 {
+                DownloadState::Failed
+            } else if item.is_paused() != 0 {
+                DownloadState::Paused
             } else {
-                return;
+                DownloadState::Running
             };
-            let _ = self.page.events.unbounded_send(Event::Download(event));
+            let number = item.id();
+            let callback = callback.cloned().filter(|_| !state.is_over());
+            // The one before is let go of once the lock is.
+            let _before = {
+                let mut downloads = lock(&self.page.downloads);
+                match callback {
+                    Some(callback) => downloads.insert(number, callback),
+                    None => downloads.remove(&number),
+                }
+            };
+            let progress = Progress {
+                received: known_size(item.received_bytes()).unwrap_or(0),
+                total: known_size(item.total_bytes()),
+                speed: known_size(item.current_speed()).unwrap_or(0),
+                state,
+            };
+            let _ = self.page.events.unbounded_send(Event::Download(self.page.id, number, DownloadEvent::Updated(progress)));
         }
     }
 }

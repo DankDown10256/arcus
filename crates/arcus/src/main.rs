@@ -5,6 +5,7 @@ mod assets;
 mod bars;
 mod browser;
 mod chromium;
+mod downloads;
 mod favicons;
 mod keys;
 mod menu;

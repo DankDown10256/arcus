@@ -366,7 +366,16 @@ impl Browser {
             })
             .collect();
         let add = self.icon_button("new-space", "plus", "New Space", cx, |this, window, cx| this.run(Action::NewSpace, window, cx));
-        div().id("spaces").flex_none().pt(px(6.)).flex().flex_wrap().justify_center().gap(px(4.)).children(spaces).child(add)
+        div()
+            .id("spaces")
+            .flex_none()
+            .pt(px(6.))
+            .flex()
+            .items_end()
+            .gap(px(4.))
+            .child(self.render_downloads_button(cx))
+            .child(div().flex_1().min_w_0().flex().flex_wrap().justify_center().gap(px(4.)).children(spaces))
+            .child(add)
     }
 }
 

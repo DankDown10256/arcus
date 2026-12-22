@@ -40,6 +40,7 @@ pub enum Action {
     DeleteSpace,
     NextSpace,
     PreviousSpace,
+    Downloads,
     GnomeKeyring,
     Settings,
     Quit,
@@ -99,6 +100,7 @@ pub const ALL: &[ActionInfo] = &[
     info(Action::DeleteSpace, "deleteSpace", "Delete Space", &[], true),
     info(Action::NextSpace, "nextSpace", "Next Space", &["ctrl-alt-right"], false),
     info(Action::PreviousSpace, "previousSpace", "Previous Space", &["ctrl-alt-left"], false),
+    info(Action::Downloads, "downloads", "Downloads", &["ctrl-j"], true),
     // Not a command of the Mac app, which has the Mac's keychain. Windows has its own place for the key too.
     #[cfg(target_os = "linux")]
     info(Action::GnomeKeyring, "gnomeKeyring", "Use GNOME Keyring", &[], true),

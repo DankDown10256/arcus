@@ -11,6 +11,7 @@ use arcus_core::{
     Id, Timestamp,
     actions::Action,
     close_successor::PinnedClose,
+    downloads::Downloads,
     history::History,
     internal::SettingsPage,
     language::{self, Language, t, t_with},
@@ -24,14 +25,15 @@ use arcus_core::{
 };
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
-    Animation, AnimationExt, ClipboardItem, Context, CursorStyle, Decorations, DispatchPhase, DragMoveEvent, Empty, Entity, HitboxBehavior, MouseButton,
+    Animation, AnimationExt, ClipboardItem, Context, CursorStyle, Decorations, DispatchPhase, DragMoveEvent, Empty, Entity, FocusHandle, HitboxBehavior, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, PromptLevel, ResizeEdge, SharedString, Size, Subscription, Task, Window,
     WindowAppearance, WindowBounds, canvas, div, ease_out_quint, prelude::*, px,
 };
 
 use crate::{
     bars::{CommandBar, Mode, Naming},
-    chromium::{DownloadEvent, Engine, Event, FilePick, Page, PageEvent, PageId},
+    chromium::{Engine, Event, FilePick, Page, PageEvent, PageId},
+    downloads::DownloadsPanel,
     favicons::Favicons,
     menu::Menu,
     page_view::PageView,
@@ -71,6 +73,7 @@ struct Files {
     sidebar: JsonFile,
     archive: JsonFile,
     history: JsonFile,
+    downloads: JsonFile,
     session: JsonFile,
     settings: JsonFile,
 }
@@ -79,6 +82,7 @@ struct Files {
 pub struct Saved {
     store: Store,
     history: History,
+    downloads: Downloads,
     settings_file: SettingsFile,
     files: Files,
     favicons: Favicons,
@@ -103,6 +107,7 @@ impl Saved {
             sidebar: JsonFile::new(&paths.data, "sidebar.json"),
             archive: JsonFile::new(&paths.data, "archive.json"),
             history: JsonFile::new(&paths.data, "history.json"),
+            downloads: JsonFile::new(&paths.data, "downloads.json"),
             session: JsonFile::new(&paths.data, SESSION_FILE),
             settings: JsonFile::new(&paths.data, SETTINGS_FILE),
         };
@@ -111,8 +116,9 @@ impl Saved {
         let store =
             Store::new(document, files.archive.load()?.unwrap_or_default(), files.session.load()?.unwrap_or_default(), settings_file.settings(), now);
         let history = History::new(files.history.load()?.unwrap_or_default());
+        let downloads = Downloads::new(files.downloads.load()?.unwrap_or_default());
         let favicons = Favicons::new(paths.data.join("Favicons"));
-        Ok(Saved { store, history, settings_file, files, favicons, data_folder: paths.data.clone() })
+        Ok(Saved { store, history, downloads, settings_file, files, favicons, data_folder: paths.data.clone() })
     }
 
     pub fn session(&self) -> &Session {
@@ -151,6 +157,15 @@ pub struct Browser {
     pub favicons: Favicons,
     engine: Engine,
     pages: HashMap<Id, LoadedPage>,
+
+    pub downloads: Downloads,
+    /// Chromium's names for the downloads of this run: the page, and its number there.
+    pub downloading: HashMap<(PageId, u32), Id>,
+    /// Pages whose tab closed during a download. Chromium stops telling about it once its page is gone, so they
+    /// close when it is over.
+    pub finishing: Vec<Page>,
+    pub downloads_panel: Option<DownloadsPanel>,
+    pub downloads_focus: FocusHandle,
 
     pub look: Look,
     pub page_view: Entity<PageView>,
@@ -241,6 +256,11 @@ impl Browser {
             favicons: saved.favicons,
             engine,
             pages: HashMap::new(),
+            downloads: saved.downloads,
+            downloading: HashMap::new(),
+            finishing: Vec::new(),
+            downloads_panel: None,
+            downloads_focus: cx.focus_handle(),
             look,
             page_view,
             command_bar: None,
@@ -310,7 +330,7 @@ impl Browser {
         self.changed(window, cx);
     }
 
-    fn save_soon(&mut self, cx: &mut Context<Self>) {
+    pub fn save_soon(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.save_queued, true) {
             return;
         }
@@ -349,6 +369,10 @@ impl Browser {
             let result = self.files.history.save(&self.history.entries());
             note(&mut self.history.dirty, result);
         }
+        if self.downloads.dirty {
+            let result = self.files.downloads.save(&self.downloads.items());
+            note(&mut self.downloads.dirty, result);
+        }
         if self.settings_file.dirty {
             let result = self.files.settings.save(self.settings_file.fields());
             note(&mut self.settings_file.dirty, result);
@@ -374,6 +398,9 @@ impl Browser {
         for (_, loaded) in self.pages.drain() {
             loaded.page.close();
         }
+        for page in self.finishing.drain(..) {
+            page.close();
+        }
         self.engine.release();
     }
 
@@ -387,6 +414,7 @@ impl Browser {
         if is_another {
             self.set_page_fullscreen(false, window, cx);
             self.find_open = false;
+            self.downloads_panel = None;
             self.close_menu(cx);
         }
         // A settings page may have had a field with the keyboard, which is gone with it.
@@ -447,6 +475,11 @@ impl Browser {
         self.selected_loaded().map(|loaded| &loaded.page)
     }
 
+    /// Also one whose tab is closed, if it stayed for a download.
+    pub fn page(&self, id: PageId) -> Option<Page> {
+        self.pages.values().map(|loaded| &loaded.page).chain(&self.finishing).find(|page| page.id() == id).cloned()
+    }
+
     pub fn is_loaded(&self, id: Id) -> bool {
         self.pages.contains_key(&id)
     }
@@ -486,8 +519,13 @@ impl Browser {
     }
 
     fn drop_page(&mut self, id: Id) {
-        if let Some(loaded) = self.pages.remove(&id) {
-            loaded.page.close();
+        let Some(LoadedPage { page, .. }) = self.pages.remove(&id) else { return };
+        if self.is_downloading(page.id()) {
+            page.set_hidden(true);
+            page.set_muted(true);
+            self.finishing.push(page);
+        } else {
+            page.close();
         }
     }
 
@@ -500,15 +538,7 @@ impl Browser {
     fn happened(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::Page(page, event) => self.page_reported(page, event, window, cx),
-            Event::Download(event) => {
-                let name = |path: &Path| path.file_name().map_or_else(|| t("The file").to_owned(), |name| name.to_string_lossy().into_owned());
-                let text = match &event {
-                    DownloadEvent::Started(path) => t_with("Downloading {}", &name(path)),
-                    DownloadEvent::Finished(path) => t_with("{} is in your downloads", &name(path)),
-                    DownloadEvent::Failed(path) => t_with("{} didn't download", &name(path)),
-                };
-                self.show_toast(text, cx);
-            }
+            Event::Download(page, number, event) => self.download_reported(page, number, event, cx),
             Event::Relaunched(arguments) => {
                 window.activate_window();
                 for url in crate::urls(arguments) {
@@ -770,7 +800,11 @@ impl Browser {
         let now = Timestamp::now();
         let selected = self.store.selected();
         let page = self.selected_page().cloned();
+        if action != Action::Downloads {
+            self.close_downloads(window, cx);
+        }
         match action {
+            Action::Downloads => self.toggle_downloads(window, cx),
             Action::NewTab => self.open_command_bar(Mode::NewTab, "", window, cx),
             Action::OpenCommandBar => {
                 let url = selected.and_then(|id| self.url(id)).filter(|url| url != "about:blank").unwrap_or_default();
@@ -998,7 +1032,7 @@ impl Browser {
     fn mouse_moved(&mut self, x: Option<f32>, pressed: bool, cx: &mut Context<Self>) {
         // A press keeps things as they are: a text selection may run to the edge, a tab may be dragged past
         // the sidebar. So does a menu, which can lie beside the sidebar it came from.
-        if pressed || self.menu.is_some() || cx.has_active_drag() {
+        if pressed || self.menu.is_some() || self.downloads_panel.is_some() || cx.has_active_drag() {
             return;
         }
         let session = self.store.session();
@@ -1155,6 +1189,7 @@ impl Render for Browser {
             })
             .when(floating, |content| content.child(self.render_floating_sidebar(window, cx)))
             .when(mode == SidebarMode::OnHover, |content| content.child(self.watch_mouse(cx)))
+            .children(self.render_downloads(cx))
             .children(self.render_toast())
             .children(self.render_command_bar(cx))
             .children(self.render_menu(cx));
