@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/arcus", "crates/arcus-core"]
+members = ["crates/arcus", "crates/arcus-core", "xtask"]
+default-members = ["crates/arcus", "crates/arcus-core"]
 
 [workspace.package]
 version = "0.1.0"

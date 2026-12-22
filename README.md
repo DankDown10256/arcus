@@ -15,18 +15,37 @@ It is an early version. Expect bugs, and don't make it your main browser yet.
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
 - Find in page, zoom, downloads, site permissions, developer tools
 
-## Build it
+## Install
 
-You need Rust 1.95 or later.
+There are no ready-made packages yet, so this builds Arcus on your machine. You need Linux and Rust 1.95 or later.
 
 ```sh
 git clone https://github.com/dankdown10256/arcus
 cd arcus
+cargo xtask install
+```
+
+The first time, it downloads Chromium, which is several hundred megabytes, and keeps it in `~/.local/share/cef`.
+Arcus goes in `~/.local/lib/arcus`, with an entry in your applications menu and an `arcus` command in
+`~/.local/bin`. It doesn't need root.
+
+To update, quit Arcus, then:
+
+```sh
+git pull
+cargo xtask install
+```
+
+To remove it, run `cargo xtask uninstall`. Your tabs and settings stay in `~/.local/share/arcus`, and the Chromium
+download in `~/.local/share/cef`. Delete those folders yourself if you don't want them anymore.
+
+## Run it without installing
+
+```sh
 CEF_PATH=~/.local/share/cef cargo run -p arcus
 ```
 
-The first build downloads Chromium, which is several hundred megabytes. `CEF_PATH` is where it is kept, so
-`cargo clean` doesn't make you download it again.
+`CEF_PATH` is where Chromium is kept, so `cargo clean` doesn't make you download it again.
 
 To try things without touching your own tabs, use another data folder:
 
@@ -80,7 +99,7 @@ cargo test -p arcus-core
 ```
 
 `crates/arcus` is the app. Start with `browser.rs` for the window and the commands, and `chromium.rs` for the
-engine.
+engine. `xtask` is the installer.
 
 ## Credits
 
