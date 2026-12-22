@@ -180,6 +180,10 @@ impl Engine {
             log_severity: LogSeverity::WARNING,
             background_color: WHITE,
             accept_language_list: CefString::from(accepted_languages),
+            // Chromium's own language. On Linux it comes from the environment instead, see `main`.
+            locale: CefString::from(if cfg!(target_os = "windows") { accepted_languages.split(',').next().unwrap_or_default() } else { "" }),
+            // On Windows the sandbox only works for a program started by CEF's bootstrap.exe, which Arcus isn't yet.
+            no_sandbox: cfg!(target_os = "windows").into(),
             ..Default::default()
         };
         let arguments = args::Args::new();
@@ -504,6 +508,19 @@ impl Page {
             for event in keys::press(keystroke, repeats) {
                 host.send_keyboard_event(Some(&event));
             }
+        }
+    }
+
+    /// The key alone, when what it types comes apart, through `type_char`.
+    pub fn press_key(&self, keystroke: &Keystroke, repeats: bool) {
+        if let Some(host) = self.0.host() {
+            host.send_keyboard_event(Some(&keys::down(keystroke, repeats)));
+        }
+    }
+
+    pub fn type_char(&self, typed: char) {
+        if let Some(host) = self.0.host() {
+            host.send_keyboard_event(Some(&keys::typed(typed)));
         }
     }
 
@@ -914,7 +931,8 @@ wrap_display_handler! {
         }
 
         fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
-            let icons: Vec<String> = icon_urls.map(|urls| urls.clone().into_iter().collect()).unwrap_or_default();
+            // Taken, not cloned: a clone of a list CEF lends is read-only, and iterating over it gives nothing.
+            let icons: Vec<String> = icon_urls.map(|urls| std::mem::take(urls).into_iter().collect()).unwrap_or_default();
             // Chromium can't turn an SVG into pixels here, so another icon comes first when there is one.
             let icon = icons.iter().find(|url| !url.contains(".svg")).or(icons.first());
             let host = typed_url::host(&lock(&self.page.state).url);
@@ -932,7 +950,7 @@ wrap_display_handler! {
             self.page.send(PageEvent::Progress(progress));
         }
 
-        fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: std::os::raw::c_ulong, type_: CursorType, _custom: Option<&CursorInfo>) -> i32 {
+        fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: CursorHandle, type_: CursorType, _custom: Option<&CursorInfo>) -> i32 {
             self.page.send(PageEvent::Cursor(cursor_style(type_)));
             1
         }

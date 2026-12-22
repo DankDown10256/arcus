@@ -21,8 +21,11 @@ static IPV4: LazyLock<Regex> = LazyLock::new(|| regex(r"^(\d{1,3}\.){3}\d{1,3}(:
 static DOTTED: LazyLock<Regex> = LazyLock::new(|| regex(r"^[\w\-]+(\.[\w\-]+)+\.?(:\d+)?([/?#]\S*)?$"));
 static DOTTED_WITH_PORT: LazyLock<Regex> = LazyLock::new(|| regex(r"^[\w\-]+(\.[\w\-]+)+\.?:\d+([/?#].*)?$"));
 
+/// A path from a drive (`C:\a.html`, `C:/a.html`), a shared folder or the home folder, with Windows's slashes.
+static WINDOWS_PATH: LazyLock<Regex> = LazyLock::new(|| regex(r"^([a-zA-Z]:[\\/]|\\\\|~\\)"));
+
 fn is_file_path(text: &str) -> bool {
-    text.starts_with('/') || text == "~" || text.starts_with("~/")
+    text.starts_with('/') || text == "~" || text.starts_with("~/") || (cfg!(windows) && WINDOWS_PATH.is_match(text))
 }
 
 /// The host of "go/docs" or "go/": one word with no dot, then a slash. "24/7" has no letter, so it names none.
@@ -83,10 +86,10 @@ pub fn from_input(text: &str, home: Option<&Path>) -> String {
     }
     if is_file_path(t) {
         let path = match (t.strip_prefix('~'), home) {
-            (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
+            (Some(rest), Some(home)) => home.join(rest.trim_start_matches(std::path::is_separator)),
             _ => Path::new(t).to_path_buf(),
         };
-        let url = if t.ends_with('/') || t == "~" { Url::from_directory_path(&path) } else { Url::from_file_path(&path) };
+        let url = if t.ends_with(std::path::is_separator) || t == "~" { Url::from_directory_path(&path) } else { Url::from_file_path(&path) };
         return url.map(String::from).unwrap_or_else(|()| format!("file://{t}"));
     }
     if SCHEME_SLASHES.is_match(t) {
@@ -160,6 +163,16 @@ mod tests {
         assert_eq!(from_input("/tmp/a b.html", None), "file:///tmp/a%20b.html");
         assert_eq!(from_input("~/x.html", Some(Path::new("/home/ada"))), "file:///home/ada/x.html");
         assert_eq!(from_input("~", Some(Path::new("/home/ada"))), "file:///home/ada/");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_paths() {
+        assert!(is_url(r"C:\a b.html"));
+        assert_eq!(from_input(r"C:\a b.html", None), "file:///C:/a%20b.html");
+        assert_eq!(from_input("C:/a.html", None), "file:///C:/a.html");
+        assert_eq!(from_input(r"~\x.html", Some(Path::new(r"C:\Users\ada"))), "file:///C:/Users/ada/x.html");
+        assert_eq!(from_input("~", Some(Path::new(r"C:\Users\ada"))), "file:///C:/Users/ada/");
     }
 
     #[test]

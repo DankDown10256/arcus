@@ -17,3 +17,6 @@ serde_json.workspace = true
 unicode-segmentation.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
