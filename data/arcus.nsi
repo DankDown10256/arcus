@@ -1,0 +1,83 @@
+; Arcus-Setup.exe, which `cargo xtask windows installer` makes. Installs Arcus for this user, without administrator
+; rights. Takes /DVERSION, /DBUILD (the release folder) and /DOUTPUT.
+Unicode true
+SetCompressor /SOLID lzma
+!include MUI2.nsh
+
+Name "Arcus"
+OutFile "${OUTPUT}"
+; The folder `cargo xtask install` uses too.
+InstallDir "$LOCALAPPDATA\Programs\Arcus"
+RequestExecutionLevel user
+!define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Arcus"
+
+!define MUI_WELCOMEPAGE_TEXT "$(WELCOME)"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\arcus.exe"
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "French"
+
+LangString WELCOME ${LANG_ENGLISH} "This is a test version of Arcus, a web browser.$\r$\n$\r$\nChromium's sandbox is off on Windows for now, so only open sites you trust, and don't use it as your main browser."
+LangString WELCOME ${LANG_FRENCH} "Ceci est une version de test d'Arcus, un navigateur web.$\r$\n$\r$\nLa sandbox de Chromium est désactivée sous Windows pour l'instant : n'ouvrez que des sites de confiance, et ne l'utilisez pas comme navigateur principal."
+LangString RUNNING ${LANG_ENGLISH} "Arcus is running. Quit it, then try again."
+LangString RUNNING ${LANG_FRENCH} "Arcus est ouvert. Quittez-le, puis réessayez."
+
+; Windows doesn't let a running program be written to.
+!macro CheckNotRunning
+  IfFileExists "$INSTDIR\arcus.exe" 0 +7
+  ClearErrors
+  FileOpen $0 "$INSTDIR\arcus.exe" a
+  IfErrors 0 +3
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$(RUNNING)"
+  Abort
+  FileClose $0
+!macroend
+
+Function .onInit
+  !insertmacro CheckNotRunning
+FunctionEnd
+
+Function un.onInit
+  !insertmacro CheckNotRunning
+FunctionEnd
+
+Section
+  SetOutPath "$INSTDIR"
+  File "${BUILD}\arcus.exe"
+  File "${BUILD}\*.dll"
+  File "${BUILD}\*.pak"
+  File "${BUILD}\icudtl.dat"
+  File "${BUILD}\v8_context_snapshot.bin"
+  File "${BUILD}\vk_swiftshader_icd.json"
+  File "${BUILD}\CREDITS.html"
+  SetOutPath "$INSTDIR\locales"
+  File "${BUILD}\locales\*.*"
+  SetOutPath "$INSTDIR"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\Arcus.lnk" "$INSTDIR\arcus.exe"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Arcus"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
+SectionEnd
+
+; The tabs and settings in %APPDATA%\arcus stay, as with `cargo xtask uninstall`.
+Section "Uninstall"
+  Delete "$SMPROGRAMS\Arcus.lnk"
+  Delete "$INSTDIR\arcus.exe"
+  Delete "$INSTDIR\*.dll"
+  Delete "$INSTDIR\*.pak"
+  Delete "$INSTDIR\icudtl.dat"
+  Delete "$INSTDIR\v8_context_snapshot.bin"
+  Delete "$INSTDIR\vk_swiftshader_icd.json"
+  Delete "$INSTDIR\CREDITS.html"
+  RMDir /r "$INSTDIR\locales"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  DeleteRegKey HKCU "${UNINSTALL}"
+SectionEnd

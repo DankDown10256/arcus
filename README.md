@@ -61,6 +61,30 @@ that the build finds the compiler.
 | Your tabs and settings | `%APPDATA%\arcus` |
 | Log | `%LOCALAPPDATA%\arcus` |
 
+### Make the Windows installer from Linux
+
+```sh
+cargo xtask windows installer
+```
+
+This makes `target/Arcus-Setup.exe`, a single file that installs Arcus on 64-bit Windows 10 or 11 without
+administrator rights. It is removed from Windows' settings like any other app.
+
+You need clang, lld, LLVM, CMake, Ninja, Wine, curl and unzip, plus Rust's Windows target and cargo-xwin. On Arch:
+
+```sh
+sudo pacman -S --needed clang lld llvm cmake ninja wine curl unzip
+rustup target add x86_64-pc-windows-msvc
+cargo install cargo-xwin
+```
+
+The first time, it also downloads Chromium for Windows, Microsoft's Windows SDK and
+[NSIS](https://nsis.sourceforge.io), which makes the installer. Those tools and the compiled shaders are kept in
+`~/.cache/arcus-win`, and the SDK's libraries in `~/.cache/cargo-xwin`.
+
+The installer isn't signed, so Windows shows a warning when it is opened: choose "More info", then "Run anyway".
+Arcus itself doesn't run in Wine, so try it on a real Windows.
+
 ## Run it without installing
 
 ```sh
@@ -134,7 +158,7 @@ cargo test -p arcus-core
 ```
 
 `crates/arcus` is the app. Start with `browser.rs` for the window and the commands, and `chromium.rs` for the
-engine. `xtask` is the installer.
+engine. `xtask` installs Arcus and makes the Windows installer.
 
 ## Credits
 

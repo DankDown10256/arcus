@@ -1,4 +1,5 @@
 //! `cargo xtask install` builds Arcus and installs it for this user. `cargo xtask uninstall` takes it away.
+//! `cargo xtask windows installer` makes the installer for Windows, from Linux.
 
 use std::{
     env,
@@ -16,17 +17,23 @@ mod system;
 mod system;
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 compile_error!("this only knows how to install on Linux and Windows");
+#[cfg(target_os = "linux")]
+mod windows_installer;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "\
-cargo xtask install     Build Arcus, downloading Chromium if needed, and install it for this user
-cargo xtask uninstall   Remove it. Tabs and settings stay";
+cargo xtask install             Build Arcus, downloading Chromium if needed, and install it for this user
+cargo xtask uninstall           Remove it. Tabs and settings stay
+cargo xtask windows installer   From Linux, make target/Arcus-Setup.exe, which installs Arcus on Windows";
 
 fn main() -> ExitCode {
-    let done = match env::args().nth(1).as_deref() {
-        Some("install") => install(),
-        Some("uninstall") => uninstall(),
+    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match args[..] {
+        ["install"] => install(),
+        ["uninstall"] => uninstall(),
+        ["windows", "installer"] => windows_installer(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;
@@ -46,11 +53,25 @@ fn check_not_running(app: &Path) -> Result {
     if system::is_running(app)? { Err("Arcus is running. Quit it first.".into()) } else { Ok(()) }
 }
 
+#[cfg(target_os = "linux")]
+fn windows_installer() -> Result {
+    windows_installer::make(workspace()?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn windows_installer() -> Result {
+    Err("the installer is made from Linux. Here, use cargo xtask install.".into())
+}
+
+fn workspace() -> Result<&'static Path> {
+    Ok(Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("can't find the workspace")?)
+}
+
 fn install() -> Result {
     // The program with Chromium's files, which it looks for next to itself.
     let app = system::app_folder()?;
     let shortcuts = system::Shortcuts::find(app.join(system::PROGRAM))?;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("can't find the workspace")?;
+    let root = workspace()?;
     // Before the build, which is long.
     check_not_running(&app)?;
     shortcuts.check(root)?;
@@ -82,16 +103,21 @@ fn build(root: &Path) -> Result<PathBuf> {
     let target = root.join("target");
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo.current_dir(root).args(["build", "--release", "--package", "arcus", "--target-dir"]).arg(&target);
-    if env::var_os("CEF_PATH").is_none() {
-        // Outside `target`, so that cleaning it doesn't mean downloading Chromium again.
-        let chromium = dirs::data_local_dir().ok_or("can't tell where the data folder is")?.join("cef");
-        println!("Chromium is kept in {}. The first time, it has to be downloaded.", chromium.display());
-        cargo.env("CEF_PATH", chromium);
-    }
+    keep_chromium(&mut cargo)?;
     if !cargo.status()?.success() {
         return Err("the build failed".into());
     }
     Ok(target.join("release"))
+}
+
+/// Has the build keep Chromium outside `target`, so that cleaning it doesn't mean downloading Chromium again.
+fn keep_chromium(cargo: &mut Command) -> Result {
+    if env::var_os("CEF_PATH").is_none() {
+        let chromium = dirs::data_local_dir().ok_or("can't tell where the data folder is")?.join("cef");
+        println!("Chromium is kept in {}. The first time, it has to be downloaded.", chromium.display());
+        cargo.env("CEF_PATH", chromium);
+    }
+    Ok(())
 }
 
 /// Whether Arcus needs this file of the release folder to run. The rest is Cargo's, or for building.
