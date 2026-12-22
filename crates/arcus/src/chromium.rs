@@ -1,0 +1,1150 @@
+//! Chromium, through CEF, with no window of its own: it paints each page into memory and `PageView` draws it.
+//!
+//! CEF runs on its own threads. Its handlers never touch the interface, they send an `Event`, and a `Page` can be
+//! told what to do from the interface's thread. No lock here is held during a call into CEF, which may call back.
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc::{SyncSender, sync_channel},
+    },
+    time::{Duration, Instant},
+};
+
+use arcus_core::{Id, downloads, paths::Paths, typed_url};
+use cef::*;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use gpui::{CursorStyle, Keystroke, RenderImage};
+use image::RgbaImage;
+
+use crate::keys;
+
+const WHITE: u32 = 0xFFFF_FFFF;
+const FAVICON_SIZE: u32 = 64;
+const PRECISE_SCROLL: u32 = 1 << 14;
+
+/// Browsers Chromium still has open. It can only shut down once they are gone.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+
+pub enum Event {
+    Page(PageId, PageEvent),
+    Download(DownloadEvent),
+    /// Arcus was started again: what its command line named.
+    Relaunched(Vec<String>),
+}
+
+pub enum PageEvent {
+    /// New pixels are ready in `Page::frames`.
+    Painted,
+    Title(String),
+    Url(String),
+    Loading { loading: bool, back: bool, forward: bool },
+    Progress(f64),
+    /// The main page arrived: it counts as a visit.
+    Loaded(String),
+    Failed(String),
+    Favicon { host: String, png: Vec<u8> },
+    /// A link asked for a tab of its own (Ctrl+click, middle click).
+    OpenTab { url: String, background: bool },
+    /// `window.open` or `target=_blank`: the page is made, tied to its opener, and needs a tab.
+    Popup { page: Page, url: String, background: bool },
+    /// A link for another program, such as mailto:.
+    External(String),
+    Ask(Ask),
+    PickFiles(FilePick),
+    Menu(PageMenu),
+    Cursor(CursorStyle),
+    Fullscreen(bool),
+    /// How many matches the find bar's text has.
+    Matches(u32),
+    Closed,
+    Crashed,
+}
+
+pub enum DownloadEvent {
+    Started(PathBuf),
+    Finished(PathBuf),
+    Failed(PathBuf),
+}
+
+/// A question from a page. Dropped unanswered, it is a no.
+pub struct Ask {
+    pub title: String,
+    pub detail: String,
+    pub yes: &'static str,
+    /// None leaves one button, for an alert.
+    pub no: Option<&'static str>,
+    pub answer: Box<dyn FnOnce(bool) + Send>,
+}
+
+pub struct FilePick {
+    pub save_as: Option<String>,
+    pub folders: bool,
+    pub multiple: bool,
+    pub answer: Box<dyn FnOnce(Option<Vec<PathBuf>>) + Send>,
+}
+
+pub struct PageMenu {
+    pub x: f32,
+    pub y: f32,
+    pub link: Option<String>,
+    pub selection: String,
+    pub editable: bool,
+}
+
+pub enum Start {
+    Ready(Engine, UnboundedReceiver<Event>),
+    /// Another Arcus has this data folder. It was told about this launch.
+    AlreadyRunning,
+    Failed,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn owned(text: &CefStringUserfree) -> String {
+    CefString::from(text).to_string()
+}
+
+fn given(text: Option<&CefString>) -> String {
+    text.map(ToString::to_string).unwrap_or_default()
+}
+
+/// Chromium starts this same program again for its helpers. An exit code means this process was one and is done.
+pub fn ran_as_helper() -> Option<i32> {
+    // Every CEF call after this one speaks the version this binding was made for.
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    let arguments = args::Args::new();
+    let mut app = Process::new(None);
+    let code = execute_process(Some(arguments.as_main_args()), Some(&mut app), std::ptr::null_mut());
+    (code >= 0).then_some(code)
+}
+
+/// Waits for the pages to end, then stops Chromium. It has to run on the thread that started it.
+pub fn shut_down() {
+    let limit = Instant::now() + Duration::from_secs(5);
+    while OPEN.load(Ordering::SeqCst) > 0 && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if OPEN.load(Ordering::SeqCst) == 0 {
+        shutdown();
+    } else {
+        eprintln!("some pages didn't close in time, Chromium is left to end with the program");
+    }
+}
+
+pub struct Engine {
+    events: UnboundedSender<Event>,
+    profiles: PathBuf,
+    contexts: RefCell<HashMap<Id, RequestContext>>,
+}
+
+impl Engine {
+    pub fn start(paths: &Paths) -> Start {
+        let profiles = paths.data.join("Chromium");
+        for folder in [&profiles, &paths.cache] {
+            if let Err(error) = std::fs::create_dir_all(folder) {
+                eprintln!("can't create {}: {error}", folder.display());
+                return Start::Failed;
+            }
+        }
+        let (events, received) = unbounded();
+        let (ready, is_ready) = sync_channel(1);
+        let settings = Settings {
+            multi_threaded_message_loop: 1,
+            windowless_rendering_enabled: 1,
+            root_cache_path: path_text(&profiles),
+            // The names Chromium's profile folders have on the Mac.
+            cache_path: path_text(&profiles.join("Default")),
+            // Tabs come back after a relaunch, so what they were signed in to does too.
+            persist_session_cookies: 1,
+            log_file: path_text(&paths.cache.join("chromium.log")),
+            log_severity: LogSeverity::WARNING,
+            background_color: WHITE,
+            ..Default::default()
+        };
+        let arguments = args::Args::new();
+        let mut app = Process::new(Some(Link { events: events.clone(), ready }));
+        if initialize(Some(arguments.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 0 {
+            let relaunched = get_exit_code() == sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32;
+            return if relaunched { Start::AlreadyRunning } else { Start::Failed };
+        }
+        if is_ready.recv_timeout(Duration::from_secs(30)).is_err() {
+            eprintln!("Chromium didn't start in time");
+            return Start::Failed;
+        }
+        Start::Ready(Engine { events, profiles, contexts: RefCell::default() }, received)
+    }
+
+    /// A page in a profile, with its own cookies and storage. None is the Default profile.
+    pub fn new_page(&self, profile: Option<Id>, url: &str, muted: bool) -> Page {
+        let page = Page::new(self.events.clone(), muted);
+        let mut context = profile.and_then(|id| self.context(id));
+        let created = browser_host_create_browser(
+            Some(&windowless()),
+            Some(&mut page.client()),
+            Some(&CefString::from(url)),
+            Some(&browser_settings()),
+            None,
+            context.as_mut(),
+        );
+        if created == 0 {
+            page.0.send(PageEvent::Failed("Chromium couldn't make a page".to_owned()));
+        }
+        page
+    }
+
+    /// Lets go of what Chromium wants back before it shuts down.
+    pub fn release(&self) {
+        self.contexts.borrow_mut().clear();
+    }
+
+    fn context(&self, profile: Id) -> Option<RequestContext> {
+        if let Some(context) = self.contexts.borrow().get(&profile) {
+            return Some(context.clone());
+        }
+        let settings = RequestContextSettings {
+            cache_path: path_text(&self.profiles.join(format!("Profile {profile}"))),
+            persist_session_cookies: 1,
+            ..Default::default()
+        };
+        let context = request_context_create_context(Some(&settings), None)?;
+        self.contexts.borrow_mut().insert(profile, context.clone());
+        Some(context)
+    }
+}
+
+fn path_text(path: &std::path::Path) -> CefString {
+    CefString::from(path.to_string_lossy().as_ref())
+}
+
+fn windowless() -> WindowInfo {
+    WindowInfo { windowless_rendering_enabled: 1, runtime_style: RuntimeStyle::ALLOY, ..Default::default() }
+}
+
+fn browser_settings() -> BrowserSettings {
+    BrowserSettings { windowless_frame_rate: 60, background_color: WHITE, ..Default::default() }
+}
+
+// A page
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PageId(u64);
+
+/// A handle on one loaded page. It lives until `close`.
+#[derive(Clone)]
+pub struct Page(Arc<Shared>);
+
+pub struct Shared {
+    id: PageId,
+    events: UnboundedSender<Event>,
+    /// None until Chromium made it, and again once it is closed.
+    browser: Mutex<Option<Browser>>,
+    state: Mutex<PageState>,
+    area: Mutex<Area>,
+    frames: Mutex<Frames>,
+}
+
+/// What was asked of the page, also before Chromium had it ready.
+struct PageState {
+    url: String,
+    /// An address asked for while there was no browser yet.
+    pending: Option<String>,
+    selection: String,
+    muted: bool,
+    hidden: bool,
+    focused: bool,
+    zoom: f64,
+    closed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Area {
+    width: f32,
+    height: f32,
+    scale: f32,
+}
+
+#[derive(Clone, Default)]
+pub struct Frames {
+    pub view: Option<Arc<RenderImage>>,
+    /// An open <select>, which Chromium paints apart: its pixels and its corner in the page.
+    pub popup: Option<(Arc<RenderImage>, (f32, f32))>,
+    popup_corner: (f32, f32),
+    told: bool,
+}
+
+impl Shared {
+    fn send(&self, event: PageEvent) {
+        // The other end is gone only while Arcus quits.
+        let _ = self.events.unbounded_send(Event::Page(self.id, event));
+    }
+
+    fn browser(&self) -> Option<Browser> {
+        lock(&self.browser).clone()
+    }
+
+    fn host(&self) -> Option<BrowserHost> {
+        self.browser()?.host()
+    }
+
+    /// One event is enough until the interface has looked.
+    fn painted(&self, change: impl FnOnce(&mut Frames)) {
+        let mut frames = lock(&self.frames);
+        change(&mut frames);
+        let told = std::mem::replace(&mut frames.told, true);
+        drop(frames);
+        if !told {
+            self.send(PageEvent::Painted);
+        }
+    }
+
+    fn origin(&self) -> String {
+        typed_url::host(&lock(&self.state).url).unwrap_or_else(|| "This page".to_owned())
+    }
+}
+
+impl Page {
+    fn new(events: UnboundedSender<Event>, muted: bool) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Page(Arc::new(Shared {
+            id: PageId(NEXT.fetch_add(1, Ordering::Relaxed)),
+            events,
+            browser: Mutex::default(),
+            state: Mutex::new(PageState {
+                url: String::new(),
+                pending: None,
+                selection: String::new(),
+                muted,
+                hidden: false,
+                focused: false,
+                zoom: 1.0,
+                closed: false,
+            }),
+            area: Mutex::new(Area { width: 1024.0, height: 768.0, scale: 1.0 }),
+            frames: Mutex::default(),
+        }))
+    }
+
+    fn client(&self) -> Client {
+        PageClient::new(self.0.clone())
+    }
+
+    pub fn id(&self) -> PageId {
+        self.0.id
+    }
+
+    pub fn frames(&self) -> Frames {
+        let mut frames = lock(&self.0.frames);
+        frames.told = false;
+        frames.clone()
+    }
+
+    pub fn load(&self, url: &str) {
+        match self.0.browser().and_then(|browser| browser.main_frame()) {
+            Some(frame) => frame.load_url(Some(&CefString::from(url))),
+            None => lock(&self.0.state).pending = Some(url.to_owned()),
+        }
+    }
+
+    pub fn reload(&self, bypass_cache: bool) {
+        if let Some(browser) = self.0.browser() {
+            if bypass_cache { browser.reload_ignore_cache() } else { browser.reload() }
+        }
+    }
+
+    pub fn stop(&self) {
+        if let Some(browser) = self.0.browser() {
+            browser.stop_load();
+        }
+    }
+
+    pub fn go_back(&self) {
+        if let Some(browser) = self.0.browser() {
+            browser.go_back();
+        }
+    }
+
+    pub fn go_forward(&self) {
+        if let Some(browser) = self.0.browser() {
+            browser.go_forward();
+        }
+    }
+
+    /// 1.0 is actual size.
+    pub fn zoom(&self) -> f64 {
+        lock(&self.0.state).zoom
+    }
+
+    pub fn set_zoom(&self, factor: f64) {
+        lock(&self.0.state).zoom = factor;
+        if let Some(host) = self.0.host() {
+            host.set_zoom_level(zoom_level(factor));
+        }
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        lock(&self.0.state).muted = muted;
+        if let Some(host) = self.0.host() {
+            host.set_audio_muted(muted.into());
+        }
+    }
+
+    /// A hidden page stops painting.
+    pub fn set_hidden(&self, hidden: bool) {
+        if std::mem::replace(&mut lock(&self.0.state).hidden, hidden) == hidden {
+            return;
+        }
+        if let Some(host) = self.0.host() {
+            host.was_hidden(hidden.into());
+            if !hidden {
+                host.invalidate(PaintElementType::VIEW);
+            }
+        }
+    }
+
+    pub fn set_focused(&self, focused: bool) {
+        lock(&self.0.state).focused = focused;
+        if let Some(host) = self.0.host() {
+            host.set_focus(focused.into());
+        }
+    }
+
+    pub fn resize(&self, width: f32, height: f32, scale: f32) {
+        let area = Area { width: width.max(1.0), height: height.max(1.0), scale };
+        let before = std::mem::replace(&mut *lock(&self.0.area), area);
+        if before == area {
+            return;
+        }
+        if let Some(host) = self.0.host() {
+            if before.scale != area.scale {
+                host.notify_screen_info_changed();
+            }
+            host.was_resized();
+        }
+    }
+
+    pub fn find(&self, text: &str, forward: bool, again: bool) {
+        if let Some(host) = self.0.host() {
+            host.find(Some(&CefString::from(text)), forward.into(), 0, again.into());
+        }
+    }
+
+    pub fn end_find(&self) {
+        if let Some(host) = self.0.host() {
+            host.stop_finding(1);
+        }
+    }
+
+    pub fn show_dev_tools(&self) {
+        if let Some(host) = self.0.host() {
+            // Their own window, with Chromium's frame.
+            host.show_dev_tools(Some(&WindowInfo::default()), None, Some(&BrowserSettings::default()), None);
+        }
+    }
+
+    pub fn exit_fullscreen(&self) {
+        if let Some(host) = self.0.host() {
+            host.exit_fullscreen(1);
+        }
+    }
+
+    pub fn selection(&self) -> String {
+        lock(&self.0.state).selection.clone()
+    }
+
+    pub fn copy(&self) {
+        if let Some(frame) = self.0.browser().and_then(|browser| browser.focused_frame()) {
+            frame.copy();
+        }
+    }
+
+    pub fn cut(&self) {
+        if let Some(frame) = self.0.browser().and_then(|browser| browser.focused_frame()) {
+            frame.cut();
+        }
+    }
+
+    pub fn press(&self, keystroke: &Keystroke, repeats: bool) {
+        if let Some(host) = self.0.host() {
+            for event in keys::press(keystroke, repeats) {
+                host.send_keyboard_event(Some(&event));
+            }
+        }
+    }
+
+    pub fn release(&self, keystroke: &Keystroke) {
+        if let Some(host) = self.0.host() {
+            host.send_keyboard_event(Some(&keys::release(keystroke)));
+        }
+    }
+
+    /// Text that no key typed: pasted, or from an input method.
+    pub fn insert_text(&self, text: &str) {
+        if let Some(host) = self.0.host() {
+            host.ime_commit_text(Some(&CefString::from(text)), Some(&no_range()), 0);
+        }
+    }
+
+    /// Text an input method is still working on. Empty puts it away.
+    pub fn compose(&self, text: &str) {
+        let Some(host) = self.0.host() else { return };
+        if text.is_empty() {
+            host.ime_cancel_composition();
+            return;
+        }
+        let end = text.encode_utf16().count() as u32;
+        let line = CompositionUnderline { range: Range { from: 0, to: end }, color: 0xFF00_0000, ..Default::default() };
+        host.ime_set_composition(Some(&CefString::from(text)), Some(&[line]), Some(&no_range()), Some(&Range { from: end, to: end }));
+    }
+
+    pub fn finish_composing(&self) {
+        if let Some(host) = self.0.host() {
+            host.ime_finish_composing_text(0);
+        }
+    }
+
+    pub fn mouse_move(&self, at: (f32, f32), flags: u32, left: bool) {
+        if let Some(host) = self.0.host() {
+            host.send_mouse_move_event(Some(&mouse(at, flags)), left.into());
+        }
+    }
+
+    pub fn mouse_button(&self, at: (f32, f32), flags: u32, button: MouseButtonType, up: bool, clicks: usize) {
+        if let Some(host) = self.0.host() {
+            host.send_mouse_click_event(Some(&mouse(at, flags)), button, up.into(), clicks.clamp(1, 3) as i32);
+        }
+    }
+
+    pub fn scroll(&self, at: (f32, f32), flags: u32, dx: i32, dy: i32, precise: bool) {
+        if let Some(host) = self.0.host() {
+            let flags = if precise { flags | PRECISE_SCROLL } else { flags };
+            host.send_mouse_wheel_event(Some(&mouse(at, flags)), dx, dy);
+        }
+    }
+
+    pub fn close(&self) {
+        lock(&self.0.state).closed = true;
+        if let Some(host) = self.0.host() {
+            host.close_browser(1);
+        }
+    }
+}
+
+fn mouse((x, y): (f32, f32), modifiers: u32) -> MouseEvent {
+    MouseEvent { x: x as i32, y: y as i32, modifiers }
+}
+
+/// Chromium's way to say "wherever the caret is".
+fn no_range() -> Range {
+    Range { from: u32::MAX, to: u32::MAX }
+}
+
+/// Each of Chromium's zoom levels is 20% over the one before.
+fn zoom_level(factor: f64) -> f64 {
+    factor.ln() / 1.2_f64.ln()
+}
+
+/// Copies pixels that are only valid during the call. Both sides keep blue first.
+///
+/// # Safety
+/// `pixels` has `width` by `height` pixels of four bytes, as CEF promises in `on_paint`.
+unsafe fn picture(pixels: *const u8, width: i32, height: i32) -> Option<Arc<RenderImage>> {
+    let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    if pixels.is_null() || width == 0 || height == 0 {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(pixels, width as usize * height as usize * 4) };
+    let picture = RgbaImage::from_raw(width, height, bytes.to_vec())?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
+}
+
+// The process
+
+#[derive(Clone)]
+struct Link {
+    events: UnboundedSender<Event>,
+    ready: SyncSender<()>,
+}
+
+wrap_app! {
+    struct Process {
+        link: Option<Link>,
+    }
+
+    impl App {
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            self.link.clone().map(MainProcess::new)
+        }
+    }
+}
+
+wrap_browser_process_handler! {
+    struct MainProcess {
+        link: Link,
+    }
+
+    impl BrowserProcessHandler {
+        fn on_context_initialized(&self) {
+            let _ = self.link.ready.try_send(());
+        }
+
+        fn on_already_running_app_relaunch(&self, command_line: Option<&mut CommandLine>, _folder: Option<&CefString>) -> i32 {
+            let mut arguments = CefStringList::new();
+            if let Some(command_line) = command_line {
+                command_line.arguments(Some(&mut arguments));
+            }
+            let _ = self.link.events.unbounded_send(Event::Relaunched(arguments.into_iter().collect()));
+            1
+        }
+    }
+}
+
+// The handlers of a page
+
+wrap_client! {
+    struct PageClient {
+        page: Arc<Shared>,
+    }
+
+    impl Client {
+        fn render_handler(&self) -> Option<RenderHandler> {
+            Some(PageRender::new(self.page.clone()))
+        }
+
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(PageLife::new(self.page.clone()))
+        }
+
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(PageLoad::new(self.page.clone()))
+        }
+
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(PageDisplay::new(self.page.clone()))
+        }
+
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(PageRequests::new(self.page.clone()))
+        }
+
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(PageDownloads::new(self.page.clone()))
+        }
+
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(PagePermissions::new(self.page.clone()))
+        }
+
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(PageDialogs::new(self.page.clone()))
+        }
+
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            Some(PageFiles::new(self.page.clone()))
+        }
+
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(PageMenus::new(self.page.clone()))
+        }
+
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(PageFind::new(self.page.clone()))
+        }
+    }
+}
+
+wrap_render_handler! {
+    struct PageRender {
+        page: Arc<Shared>,
+    }
+
+    impl RenderHandler {
+        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            let area = *lock(&self.page.area);
+            if let Some(rect) = rect {
+                *rect = Rect { x: 0, y: 0, width: area.width.round().max(1.0) as i32, height: area.height.round().max(1.0) as i32 };
+            }
+        }
+
+        fn screen_point(&self, _browser: Option<&mut Browser>, view_x: i32, view_y: i32, screen_x: Option<&mut i32>, screen_y: Option<&mut i32>) -> i32 {
+            // Wayland tells no window where it is. The page's own corner stands for the screen's.
+            if let (Some(x), Some(y)) = (screen_x, screen_y) {
+                (*x, *y) = (view_x, view_y);
+            }
+            1
+        }
+
+        fn screen_info(&self, _browser: Option<&mut Browser>, screen_info: Option<&mut ScreenInfo>) -> i32 {
+            let area = *lock(&self.page.area);
+            let Some(info) = screen_info else { return 0 };
+            let rect = Rect { x: 0, y: 0, width: area.width.round() as i32, height: area.height.round() as i32 };
+            info.device_scale_factor = area.scale;
+            info.depth = 24;
+            info.depth_per_component = 8;
+            info.rect = rect.clone();
+            info.available_rect = rect;
+            1
+        }
+
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: i32) {
+            if show == 0 {
+                self.page.painted(|frames| frames.popup = None);
+            }
+        }
+
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let Some(rect) = rect {
+                lock(&self.page.frames).popup_corner = (rect.x as f32, rect.y as f32);
+            }
+        }
+
+        fn on_paint(&self, _browser: Option<&mut Browser>, type_: PaintElementType, _dirty: Option<&[Rect]>, buffer: *const u8, width: i32, height: i32) {
+            // SAFETY: CEF's own buffer and its size, read before returning.
+            let Some(picture) = (unsafe { picture(buffer, width, height) }) else { return };
+            self.page.painted(|frames| {
+                if type_ == PaintElementType::POPUP {
+                    frames.popup = Some((picture, frames.popup_corner));
+                } else {
+                    frames.view = Some(picture);
+                }
+            });
+        }
+
+        fn on_text_selection_changed(&self, _browser: Option<&mut Browser>, selected_text: Option<&CefString>, _range: Option<&Range>) {
+            lock(&self.page.state).selection = given(selected_text);
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct PageLife {
+        page: Arc<Shared>,
+    }
+
+    impl LifeSpanHandler {
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: i32,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            user_gesture: i32,
+            _popup_features: Option<&PopupFeatures>,
+            window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut i32>,
+        ) -> i32 {
+            let url = given(target_url);
+            if !url.is_empty() && !typed_url::opens_in_browser(&url) {
+                if user_gesture != 0 {
+                    self.page.send(PageEvent::External(url));
+                }
+                return 1;
+            }
+            let (Some(window_info), Some(client), Some(settings)) = (window_info, client, settings) else { return 1 };
+            let page = Page::new(self.page.events.clone(), false);
+            *lock(&page.0.area) = *lock(&self.page.area);
+            *window_info = windowless();
+            *client = Some(page.client());
+            *settings = browser_settings();
+            let background = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
+            self.page.send(PageEvent::Popup { page, url, background });
+            0
+        }
+
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            let Some(browser) = browser.cloned() else { return };
+            OPEN.fetch_add(1, Ordering::SeqCst);
+            *lock(&self.page.browser) = Some(browser.clone());
+            let (pending, muted, hidden, focused, zoom, closed) = {
+                let mut state = lock(&self.page.state);
+                (state.pending.take(), state.muted, state.hidden, state.focused, state.zoom, state.closed)
+            };
+            let Some(host) = browser.host() else { return };
+            if closed {
+                host.close_browser(1);
+                return;
+            }
+            host.set_audio_muted(muted.into());
+            if hidden {
+                host.was_hidden(1);
+            }
+            if focused {
+                host.set_focus(1);
+            }
+            if zoom != 1.0 {
+                host.set_zoom_level(zoom_level(zoom));
+            }
+            // The page may have been laid out while Chromium was making it.
+            host.notify_screen_info_changed();
+            host.was_resized();
+            if let (Some(url), Some(frame)) = (pending, browser.main_frame()) {
+                frame.load_url(Some(&CefString::from(url.as_str())));
+            }
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            let browser = lock(&self.page.browser).take();
+            drop(browser);
+            if !lock(&self.page.state).closed {
+                self.page.send(PageEvent::Closed);
+            }
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct PageLoad {
+        page: Arc<Shared>,
+    }
+
+    impl LoadHandler {
+        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: i32, can_go_back: i32, can_go_forward: i32) {
+            self.page.send(PageEvent::Loading { loading: is_loading != 0, back: can_go_back != 0, forward: can_go_forward != 0 });
+        }
+
+        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: i32) {
+            if let Some(frame) = frame.filter(|frame| frame.is_main() != 0 && http_status_code > 0) {
+                self.page.send(PageEvent::Loaded(owned(&frame.url())));
+            }
+        }
+
+        fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, error_code: Errorcode, error_text: Option<&CefString>, _failed_url: Option<&CefString>) {
+            // Aborted is a load that something newer replaced, or a download.
+            if frame.is_some_and(|frame| frame.is_main() != 0) && error_code != Errorcode::ABORTED {
+                self.page.send(PageEvent::Failed(given(error_text)));
+            }
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct PageDisplay {
+        page: Arc<Shared>,
+    }
+
+    impl DisplayHandler {
+        fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+            if frame.is_some_and(|frame| frame.is_main() != 0) {
+                let url = given(url);
+                lock(&self.page.state).url = url.clone();
+                self.page.send(PageEvent::Url(url));
+            }
+        }
+
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            self.page.send(PageEvent::Title(given(title)));
+        }
+
+        fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
+            let icons: Vec<String> = icon_urls.map(|urls| urls.clone().into_iter().collect()).unwrap_or_default();
+            // Chromium can't turn an SVG into pixels here, so another icon comes first when there is one.
+            let icon = icons.iter().find(|url| !url.contains(".svg")).or(icons.first());
+            let host = typed_url::host(&lock(&self.page.state).url);
+            if let (Some(icon), Some(host), Some(browser_host)) = (icon, host, browser.and_then(|browser| browser.host())) {
+                let mut done = IconDownload::new(self.page.clone(), host);
+                browser_host.download_image(Some(&CefString::from(icon.as_str())), 1, FAVICON_SIZE, 0, Some(&mut done));
+            }
+        }
+
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
+            self.page.send(PageEvent::Fullscreen(fullscreen != 0));
+        }
+
+        fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
+            self.page.send(PageEvent::Progress(progress));
+        }
+
+        fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: std::os::raw::c_ulong, type_: CursorType, _custom: Option<&CursorInfo>) -> i32 {
+            self.page.send(PageEvent::Cursor(cursor_style(type_)));
+            1
+        }
+    }
+}
+
+fn cursor_style(cursor: CursorType) -> CursorStyle {
+    match cursor {
+        CursorType::HAND => CursorStyle::PointingHand,
+        CursorType::IBEAM => CursorStyle::IBeam,
+        CursorType::VERTICALTEXT => CursorStyle::IBeamCursorForVerticalLayout,
+        CursorType::CROSS | CursorType::CELL => CursorStyle::Crosshair,
+        CursorType::GRAB | CursorType::MOVE => CursorStyle::OpenHand,
+        CursorType::GRABBING => CursorStyle::ClosedHand,
+        CursorType::NOTALLOWED | CursorType::NODROP => CursorStyle::OperationNotAllowed,
+        CursorType::COPY => CursorStyle::DragCopy,
+        CursorType::ALIAS => CursorStyle::DragLink,
+        CursorType::CONTEXTMENU => CursorStyle::ContextualMenu,
+        CursorType::COLUMNRESIZE => CursorStyle::ResizeColumn,
+        CursorType::ROWRESIZE => CursorStyle::ResizeRow,
+        CursorType::EASTRESIZE | CursorType::WESTRESIZE | CursorType::EASTWESTRESIZE => CursorStyle::ResizeLeftRight,
+        CursorType::NORTHRESIZE | CursorType::SOUTHRESIZE | CursorType::NORTHSOUTHRESIZE => CursorStyle::ResizeUpDown,
+        CursorType::NORTHWESTRESIZE | CursorType::SOUTHEASTRESIZE | CursorType::NORTHWESTSOUTHEASTRESIZE => CursorStyle::ResizeUpLeftDownRight,
+        CursorType::NORTHEASTRESIZE | CursorType::SOUTHWESTRESIZE | CursorType::NORTHEASTSOUTHWESTRESIZE => CursorStyle::ResizeUpRightDownLeft,
+        _ => CursorStyle::Arrow,
+    }
+}
+
+wrap_download_image_callback! {
+    struct IconDownload {
+        page: Arc<Shared>,
+        host: String,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(&self, _url: Option<&CefString>, _http_status_code: i32, image: Option<&mut Image>) {
+            let (mut width, mut height) = (0, 0);
+            let Some(data) = image.and_then(|image| image.as_png(1.0, 1, Some(&mut width), Some(&mut height))) else { return };
+            let mut png = vec![0; data.size()];
+            data.data(Some(&mut png), 0);
+            if !png.is_empty() {
+                self.page.send(PageEvent::Favicon { host: self.host.clone(), png });
+            }
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct PageRequests {
+        page: Arc<Shared>,
+    }
+
+    impl RequestHandler {
+        fn on_before_browse(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, user_gesture: i32, _is_redirect: i32) -> i32 {
+            let url = request.map(|request| owned(&request.url())).unwrap_or_default();
+            if url.is_empty() || typed_url::opens_in_browser(&url) {
+                return 0;
+            }
+            // Only a click may ask for another program, never a page on its own.
+            if user_gesture != 0 {
+                self.page.send(PageEvent::External(url));
+            }
+            1
+        }
+
+        fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, target_url: Option<&CefString>, target_disposition: WindowOpenDisposition, _user_gesture: i32) -> i32 {
+            let background = match target_disposition {
+                WindowOpenDisposition::NEW_BACKGROUND_TAB => true,
+                WindowOpenDisposition::NEW_FOREGROUND_TAB | WindowOpenDisposition::NEW_WINDOW | WindowOpenDisposition::NEW_POPUP => false,
+                _ => return 0,
+            };
+            self.page.send(PageEvent::OpenTab { url: given(target_url), background });
+            1
+        }
+
+        fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, _status: TerminationStatus, _error_code: i32, _error_string: Option<&CefString>) {
+            self.page.send(PageEvent::Crashed);
+        }
+    }
+}
+
+wrap_download_handler! {
+    struct PageDownloads {
+        page: Arc<Shared>,
+    }
+
+    impl DownloadHandler {
+        fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _request_method: Option<&CefString>) -> i32 {
+            1
+        }
+
+        fn on_before_download(&self, _browser: Option<&mut Browser>, _item: Option<&mut DownloadItem>, suggested_name: Option<&CefString>, callback: Option<&mut BeforeDownloadCallback>) -> i32 {
+            let Some(callback) = callback else { return 0 };
+            let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+            let destination = downloads::destination(&folder, &given(suggested_name), |path| path.exists());
+            callback.cont(Some(&path_text(&destination)), 0);
+            let _ = self.page.events.unbounded_send(Event::Download(DownloadEvent::Started(destination)));
+            1
+        }
+
+        fn on_download_updated(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>, _callback: Option<&mut DownloadItemCallback>) {
+            let Some(item) = item else { return };
+            let path = PathBuf::from(owned(&item.full_path()));
+            // Chromium also reports a download before it has a place to go.
+            if path.as_os_str().is_empty() {
+                return;
+            }
+            let event = if item.is_complete() != 0 {
+                DownloadEvent::Finished(path)
+            } else if item.is_interrupted() != 0 || item.is_canceled() != 0 {
+                DownloadEvent::Failed(path)
+            } else {
+                return;
+            };
+            let _ = self.page.events.unbounded_send(Event::Download(event));
+        }
+    }
+}
+
+wrap_permission_handler! {
+    struct PagePermissions {
+        page: Arc<Shared>,
+    }
+
+    impl PermissionHandler {
+        fn on_request_media_access_permission(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, requesting_origin: Option<&CefString>, requested_permissions: u32, callback: Option<&mut MediaAccessCallback>) -> i32 {
+            let Some(callback) = callback.cloned() else { return 0 };
+            let what = match requested_permissions & 0b11 {
+                0b11 => "use your camera and microphone",
+                0b10 => "use your camera",
+                0b01 => "use your microphone",
+                _ => "record your screen",
+            };
+            let answer = move |allowed: bool| if allowed { callback.cont(requested_permissions) } else { callback.cancel() };
+            self.page.send(PageEvent::Ask(permission(requesting_origin, what, Box::new(answer))));
+            1
+        }
+
+        fn on_show_permission_prompt(&self, _browser: Option<&mut Browser>, _prompt_id: u64, requesting_origin: Option<&CefString>, requested_permissions: u32, callback: Option<&mut PermissionPromptCallback>) -> i32 {
+            let Some(callback) = callback.cloned() else { return 0 };
+            let Some(what) = permission_name(requested_permissions) else {
+                callback.cont(PermissionRequestResult::DENY);
+                return 1;
+            };
+            let answer = move |allowed: bool| callback.cont(if allowed { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY });
+            self.page.send(PageEvent::Ask(permission(requesting_origin, what, Box::new(answer))));
+            1
+        }
+    }
+}
+
+fn permission(origin: Option<&CefString>, what: &str, answer: Box<dyn FnOnce(bool) + Send>) -> Ask {
+    let origin = given(origin);
+    let site = typed_url::host(&origin).unwrap_or(origin);
+    Ask { title: format!("{site} wants to {what}"), detail: String::new(), yes: "Allow", no: Some("Block"), answer }
+}
+
+/// None for a kind Arcus has no words for: it is refused. The numbers are `cef_permission_request_types_t`.
+fn permission_name(kinds: u32) -> Option<&'static str> {
+    [
+        (1 << 8, "know your location"),
+        (1 << 15, "send you notifications"),
+        (1 << 4, "read your clipboard"),
+        (1 << 2, "use your camera"),
+        (1 << 12, "use your microphone"),
+        (1 << 14, "download several files"),
+        (1 << 24, "change files on your computer"),
+        (1 << 26, "reach devices on your network"),
+        (1 << 27, "reach other apps on this computer"),
+    ]
+    .into_iter()
+    // Every kind asked for has to have words, or the question would hide one.
+    .find(|(kind, _)| kinds == *kind)
+    .map(|(_, words)| words)
+}
+
+wrap_jsdialog_handler! {
+    struct PageDialogs {
+        page: Arc<Shared>,
+    }
+
+    impl JsdialogHandler {
+        fn on_jsdialog(&self, _browser: Option<&mut Browser>, _origin_url: Option<&CefString>, dialog_type: JsdialogType, message_text: Option<&CefString>, _default_prompt_text: Option<&CefString>, callback: Option<&mut JsdialogCallback>, _suppress_message: Option<&mut i32>) -> i32 {
+            let Some(callback) = callback.cloned() else { return 0 };
+            // There is no field to type an answer in yet, so prompt() is answered as cancelled.
+            if dialog_type == JsdialogType::PROMPT {
+                callback.cont(0, None);
+                return 1;
+            }
+            self.page.send(PageEvent::Ask(Ask {
+                title: format!("{} says", self.page.origin()),
+                detail: given(message_text),
+                yes: "OK",
+                no: (dialog_type == JsdialogType::CONFIRM).then_some("Cancel"),
+                answer: Box::new(move |yes| callback.cont(yes.into(), None)),
+            }));
+            1
+        }
+
+        fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _message_text: Option<&CefString>, _is_reload: i32, callback: Option<&mut JsdialogCallback>) -> i32 {
+            let Some(callback) = callback.cloned() else { return 0 };
+            self.page.send(PageEvent::Ask(Ask {
+                title: "Leave this page?".to_owned(),
+                detail: "What you changed on it may not be saved.".to_owned(),
+                yes: "Leave",
+                no: Some("Stay"),
+                answer: Box::new(move |yes| callback.cont(yes.into(), None)),
+            }));
+            1
+        }
+    }
+}
+
+wrap_dialog_handler! {
+    struct PageFiles {
+        page: Arc<Shared>,
+    }
+
+    impl DialogHandler {
+        fn on_file_dialog(&self, _browser: Option<&mut Browser>, mode: FileDialogMode, _title: Option<&CefString>, default_file_path: Option<&CefString>, _accept_filters: Option<&mut CefStringList>, _accept_extensions: Option<&mut CefStringList>, _accept_descriptions: Option<&mut CefStringList>, callback: Option<&mut FileDialogCallback>) -> i32 {
+            let Some(callback) = callback.cloned() else { return 0 };
+            let answer = move |paths: Option<Vec<PathBuf>>| {
+                let Some(paths) = paths else {
+                    callback.cancel();
+                    return;
+                };
+                let mut list = CefStringList::new();
+                for path in paths {
+                    list.append(&path.to_string_lossy());
+                }
+                callback.cont(Some(&mut list));
+            };
+            self.page.send(PageEvent::PickFiles(FilePick {
+                save_as: (mode == FileDialogMode::SAVE).then(|| given(default_file_path)),
+                folders: mode == FileDialogMode::OPEN_FOLDER,
+                multiple: mode == FileDialogMode::OPEN_MULTIPLE,
+                answer: Box::new(answer),
+            }));
+            1
+        }
+    }
+}
+
+wrap_context_menu_handler! {
+    struct PageMenus {
+        page: Arc<Shared>,
+    }
+
+    impl ContextMenuHandler {
+        fn run_context_menu(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, params: Option<&mut ContextMenuParams>, _model: Option<&mut MenuModel>, callback: Option<&mut RunContextMenuCallback>) -> i32 {
+            if let Some(params) = params {
+                self.page.send(PageEvent::Menu(PageMenu {
+                    x: params.xcoord() as f32,
+                    y: params.ycoord() as f32,
+                    link: Some(owned(&params.link_url())).filter(|url| !url.is_empty()),
+                    selection: owned(&params.selection_text()),
+                    editable: params.is_editable() != 0,
+                }));
+            }
+            // Chromium's own menu is done. Arcus shows one of its own.
+            if let Some(callback) = callback {
+                callback.cancel();
+            }
+            1
+        }
+    }
+}
+
+wrap_find_handler! {
+    struct PageFind {
+        page: Arc<Shared>,
+    }
+
+    impl FindHandler {
+        fn on_find_result(&self, _browser: Option<&mut Browser>, _identifier: i32, count: i32, _selection: Option<&Rect>, _active: i32, final_update: i32) {
+            if final_update != 0 {
+                self.page.send(PageEvent::Matches(count.max(0) as u32));
+            }
+        }
+    }
+}

@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/arcus", "crates/arcus-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# GPUI's own minimum: it uses `cfg_select!`.
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/dankdown10256/arcus"
+
+[workspace.dependencies]
+arcus-core = { path = "crates/arcus-core" }
+# The binding and the Chromium build it downloads have to agree, so this one moves by hand.
+cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "6"
+futures = "0.3"
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+image = { version = "0.25", default-features = false }
+percent-encoding = "2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }

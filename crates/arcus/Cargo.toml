@@ -1,0 +1,18 @@
+[package]
+name = "arcus"
+description = "A browser with a sidebar of spaces: GPUI on Chromium"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+arcus-core.workspace = true
+cef.workspace = true
+dirs.workspace = true
+futures.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+image.workspace = true
+unicode-segmentation.workspace = true

@@ -1,0 +1,29 @@
+# Build output. Cargo.lock is committed: this is an app.
+/target/
+*.profraw
+
+# Chromium, when CEF_PATH points inside the repo
+/cef/
+
+# Data folders made with ARCUS_DATA_DIR
+/.arcus/
+
+# Local settings and secrets
+.env
+.env.*
+.claude/settings.local.json
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*~
+
+# Systems
+.DS_Store
+Thumbs.db
+.directory
+
+# Logs and crash dumps
+*.log
+core.[0-9]*

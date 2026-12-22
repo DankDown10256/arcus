@@ -1,0 +1,1090 @@
+//! The window and everything it does. The store decides, Chromium shows pages, and this ties them together.
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    io,
+    path::Path,
+    time::Duration,
+};
+
+use arcus_core::{
+    Id, Timestamp,
+    actions::Action,
+    close_successor::PinnedClose,
+    history::History,
+    model::{SidebarDocument, SidebarItem},
+    paths::Paths,
+    persistence::JsonFile,
+    session::{FLOATING_MARGIN, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, Session, SidebarMode, floating_sidebar_is_out},
+    settings::Settings,
+    store::{Closed, Placement, Section, Store},
+    typed_url, zoom,
+};
+use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
+use gpui::{
+    Animation, AnimationExt, ClipboardItem, Context, CursorStyle, Decorations, DispatchPhase, DragMoveEvent, Empty, Entity, HitboxBehavior, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, PromptLevel, ResizeEdge, SharedString, Size, Subscription, Task, Window,
+    WindowAppearance, WindowBounds, canvas, div, ease_out_quint, prelude::*, px,
+};
+
+use crate::{
+    bars::{CommandBar, Mode, Naming},
+    chromium::{DownloadEvent, Engine, Event, FilePick, Page, PageEvent, PageId},
+    favicons::Favicons,
+    menu::Menu,
+    page_view::PageView,
+    style::{Look, shadow},
+    text_field::{Changed, TextField},
+};
+
+/// Arc's room around the page.
+const PAGE_MARGIN: f32 = 10.;
+const PAGE_CORNER: f32 = 6.;
+/// Around the window: its shadow, and where the mouse can take its edge.
+const FRAME: f32 = 10.;
+const WINDOW_CORNER: f32 = 12.;
+const SLIDE_TIME: Duration = Duration::from_millis(180);
+const SAVE_DELAY: Duration = Duration::from_millis(400);
+const TOAST_TIME: Duration = Duration::from_secs(4);
+const AUTO_ARCHIVE_EVERY: Duration = Duration::from_secs(600);
+
+/// An action on the tab in front or the window, as the keyboard sends it.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = arcus, no_json)]
+pub struct Run(pub Action);
+
+/// The tab at that place in the sidebar, from 0.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = arcus, no_json)]
+pub struct GoToTab(pub usize);
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = arcus, no_json)]
+pub struct GoToSpace(pub usize);
+
+struct Files {
+    sidebar: JsonFile,
+    archive: JsonFile,
+    history: JsonFile,
+    session: JsonFile,
+}
+
+/// What the data folder holds, read before there is a window.
+pub struct Saved {
+    store: Store,
+    history: History,
+    settings: Settings,
+    files: Files,
+    favicons: Favicons,
+}
+
+impl Saved {
+    /// An error means a file is there but can't be read.
+    pub fn read(paths: &Paths) -> io::Result<Self> {
+        let now = Timestamp::now();
+        let files = Files {
+            sidebar: JsonFile::new(&paths.data, "sidebar.json"),
+            archive: JsonFile::new(&paths.data, "archive.json"),
+            history: JsonFile::new(&paths.data, "history.json"),
+            session: JsonFile::new(&paths.data, "arcus-session.json"),
+        };
+        let settings: Settings = JsonFile::new(&paths.data, "settings.json").load()?.unwrap_or_default();
+        let document = files.sidebar.load()?.unwrap_or_else(|| SidebarDocument::fresh(now));
+        let store = Store::new(document, files.archive.load()?.unwrap_or_default(), files.session.load()?.unwrap_or_default(), settings.clone(), now);
+        let history = History::new(files.history.load()?.unwrap_or_default());
+        Ok(Saved { store, history, settings, files, favicons: Favicons::new(paths.data.join("Favicons")) })
+    }
+
+    pub fn session(&self) -> &Session {
+        self.store.session()
+    }
+}
+
+pub struct LoadedPage {
+    page: Page,
+    profile: Option<Id>,
+    title: String,
+    loading: bool,
+    progress: f64,
+    pub back: bool,
+    pub forward: bool,
+}
+
+type Answer = Box<dyn FnOnce(&mut Browser, bool, &mut Window, &mut Context<Browser>)>;
+
+struct Question {
+    title: String,
+    detail: String,
+    yes: String,
+    no: Option<String>,
+    answer: Answer,
+}
+
+pub struct Browser {
+    pub store: Store,
+    pub history: History,
+    pub settings: Settings,
+    files: Files,
+    pub favicons: Favicons,
+    engine: Engine,
+    pages: HashMap<Id, LoadedPage>,
+
+    pub look: Look,
+    pub page_view: Entity<PageView>,
+    pub command_bar: Option<CommandBar>,
+    pub command_field: Entity<TextField>,
+    pub find_open: bool,
+    pub find_field: Entity<TextField>,
+    pub matches: Option<u32>,
+    pub menu: Option<Menu>,
+    /// The text, and what will take it away.
+    pub toast: Option<(SharedString, Task<()>)>,
+    /// GPUI shows one question at a time and would forget the one before.
+    questions: VecDeque<Question>,
+    asking: bool,
+    save_queued: bool,
+    /// The mouse has the sidebar out over the page (`SidebarMode::OnHover`).
+    sidebar_out: bool,
+    /// A page has the whole screen: no sidebar, no margins.
+    page_fullscreen: bool,
+    /// The window was already full screen when the page asked for it.
+    was_fullscreen: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The sidebar's edge while it is dragged.
+struct SidebarEdge;
+
+fn is_dark(window: &Window) -> bool {
+    matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
+}
+
+impl Browser {
+    pub fn new(saved: Saved, engine: Engine, mut events: UnboundedReceiver<Event>, urls: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let page_view = cx.new(|cx| PageView::new(window, cx));
+        let command_field = cx.new(TextField::new);
+        let find_field = cx.new(TextField::new);
+        let subscriptions = vec![
+            cx.subscribe(&command_field, |this, _, _: &Changed, cx| this.update_suggestions(cx)),
+            cx.subscribe(&find_field, |this, _, _: &Changed, cx| this.find(cx)),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.paint_theme(window);
+                cx.notify();
+            }),
+        ];
+        let browser = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            // Gone already means there is nothing left to save.
+            let _ = browser.update(cx, |this, cx| this.closing(window, cx));
+            true
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = events.next().await {
+                if this.update_in(cx, |this, window, cx| this.happened(event, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AUTO_ARCHIVE_EVERY).await;
+                if this.update_in(cx, |this, window, cx| this.auto_archive(window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let look = Look::new(saved.store.focused_space().theme.paint(is_dark(window)));
+        let mut browser = Browser {
+            store: saved.store,
+            history: saved.history,
+            settings: saved.settings,
+            files: saved.files,
+            favicons: saved.favicons,
+            engine,
+            pages: HashMap::new(),
+            look,
+            page_view,
+            command_bar: None,
+            command_field,
+            find_open: false,
+            find_field,
+            matches: None,
+            menu: None,
+            toast: None,
+            questions: VecDeque::new(),
+            asking: false,
+            save_queued: false,
+            sidebar_out: false,
+            page_fullscreen: false,
+            was_fullscreen: false,
+            _subscriptions: subscriptions,
+        };
+        browser.auto_archive(window, cx);
+        for url in &urls {
+            browser.store.open_tab(url, Placement::Foreground, Timestamp::now());
+        }
+        browser.changed(window, cx);
+        browser.focus_page(window, cx);
+        browser
+    }
+
+    // Keeping the window and the files up to date
+
+    /// Call after every change to the store.
+    pub fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paint_theme(window);
+        self.show_selected(window, cx);
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    fn paint_theme(&mut self, window: &Window) {
+        self.look = Look::new(self.store.focused_space().theme.paint(is_dark(window)));
+    }
+
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.save_queued, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            // Closing the window saves too, so nothing is lost when it is gone.
+            let _ = this.update(cx, |this, cx| {
+                this.save_queued = false;
+                this.save_now(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Writes what changed. A file that couldn't be written stays marked, so the next change tries again.
+    fn save_now(&mut self, cx: &mut Context<Self>) {
+        let mut failure = None;
+        let mut note = |dirty: &mut bool, result: io::Result<()>| match result {
+            Ok(()) => *dirty = false,
+            Err(error) => failure = Some(error),
+        };
+        // The archive first: a crash in between leaves a closed tab in both files, never in neither.
+        if self.store.dirty.archive {
+            let result = self.files.archive.save(&self.store.archive());
+            note(&mut self.store.dirty.archive, result);
+        }
+        if self.store.dirty.sidebar {
+            let result = self.files.sidebar.save(&self.store.document());
+            note(&mut self.store.dirty.sidebar, result);
+        }
+        if self.store.dirty.session {
+            let result = self.files.session.save(self.store.session());
+            note(&mut self.store.dirty.session, result);
+        }
+        if self.history.dirty {
+            let result = self.files.history.save(&self.history.entries());
+            note(&mut self.history.dirty, result);
+        }
+        if let Some(error) = failure {
+            eprintln!("can't save: {error}");
+            self.show_toast("Your tabs couldn't be saved. Is the disk full?", cx);
+        }
+    }
+
+    /// The last thing before the window goes: everything saved, and every page told to end.
+    fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = window.inner_window_bounds();
+        self.store.update_session(|session| {
+            session.maximized = matches!(bounds, WindowBounds::Maximized(_));
+            if let WindowBounds::Windowed(bounds) = bounds {
+                (session.window_width, session.window_height) = (bounds.size.width.as_f32() as i32, bounds.size.height.as_f32() as i32);
+            }
+        });
+        self.save_now(cx);
+        self.questions.clear();
+        self.page_view.update(cx, |view, cx| view.show(None, window, cx));
+        for (_, loaded) in self.pages.drain() {
+            loaded.page.close();
+        }
+        self.engine.release();
+    }
+
+    /// Puts the selected tab's page on screen, loading it first if it isn't.
+    fn show_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.store.selected();
+        let title = selected.and_then(|id| self.store.item(id)).map(SidebarItem::display_title);
+        window.set_window_title(title.as_deref().unwrap_or("Arcus"));
+        let page = selected.and_then(|id| self.ensure_page(id));
+        let is_another = self.page_view.update(cx, |view, cx| view.show(page, window, cx));
+        if is_another {
+            self.set_page_fullscreen(false, window, cx);
+            self.find_open = false;
+            self.close_menu(cx);
+            if self.command_bar.is_none() {
+                self.focus_page(window, cx);
+            }
+        }
+    }
+
+    pub fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.page_view.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+
+    fn set_page_fullscreen(&mut self, fullscreen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_view.update(cx, |view, _| view.fullscreen = fullscreen);
+        if self.page_fullscreen == fullscreen {
+            return;
+        }
+        self.page_fullscreen = fullscreen;
+        if fullscreen {
+            self.was_fullscreen = window.is_fullscreen();
+        }
+        // The page's way in and out leaves a window that was full screen by itself as it was.
+        if !self.was_fullscreen && window.is_fullscreen() != fullscreen {
+            window.toggle_fullscreen();
+        }
+        cx.notify();
+    }
+
+    pub fn show_toast(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let end = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOAST_TIME).await;
+            let _ = this.update(cx, |this, cx| {
+                this.toast = None;
+                cx.notify();
+            });
+        });
+        // Replacing the task before cancels it, so this toast has its whole time.
+        self.toast = Some((text.into(), end));
+        cx.notify();
+    }
+
+    pub fn copy_text(&mut self, text: String, said: &'static str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_toast(said, cx);
+    }
+
+    // Pages
+
+    pub fn selected_loaded(&self) -> Option<&LoadedPage> {
+        self.pages.get(&self.store.selected()?)
+    }
+
+    pub fn selected_page(&self) -> Option<&Page> {
+        self.selected_loaded().map(|loaded| &loaded.page)
+    }
+
+    pub fn is_loaded(&self, id: Id) -> bool {
+        self.pages.contains_key(&id)
+    }
+
+    pub fn is_loading(&self, id: Id) -> bool {
+        self.pages.get(&id).is_some_and(|loaded| loaded.loading)
+    }
+
+    /// The tab's page, made and loading if it had none. A tab moved to a space on another profile gets a new
+    /// page: a page can't change profile.
+    fn ensure_page(&mut self, id: Id) -> Option<Page> {
+        let tab = self.store.item(id)?.tab()?;
+        let profile = self.store.space_of(id)?.profile_id;
+        if let Some(loaded) = self.pages.get(&id).filter(|loaded| loaded.profile == profile) {
+            return Some(loaded.page.clone());
+        }
+        let page = self.engine.new_page(profile, if tab.url.is_empty() { "about:blank" } else { &tab.url }, tab.muted);
+        self.drop_page(id);
+        self.attach(id, page.clone(), profile);
+        Some(page)
+    }
+
+    fn attach(&mut self, id: Id, page: Page, profile: Option<Id>) {
+        // `PageView::show` is what brings a page out.
+        page.set_hidden(true);
+        self.pages.insert(id, LoadedPage { page, profile, title: String::new(), loading: false, progress: 0., back: false, forward: false });
+    }
+
+    fn drop_page(&mut self, id: Id) {
+        if let Some(loaded) = self.pages.remove(&id) {
+            loaded.page.close();
+        }
+    }
+
+    fn drop_pages(&mut self, ids: &[Id]) {
+        for &id in ids {
+            self.drop_page(id);
+        }
+    }
+
+    fn happened(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Event::Page(page, event) => self.page_reported(page, event, window, cx),
+            Event::Download(event) => {
+                let name = |path: &Path| path.file_name().map_or_else(|| "The file".to_owned(), |name| name.to_string_lossy().into_owned());
+                let text = match &event {
+                    DownloadEvent::Started(path) => format!("Downloading {}", name(path)),
+                    DownloadEvent::Finished(path) => format!("{} is in your downloads", name(path)),
+                    DownloadEvent::Failed(path) => format!("{} didn't download", name(path)),
+                };
+                self.show_toast(text, cx);
+            }
+            Event::Relaunched(arguments) => {
+                window.activate_window();
+                for url in crate::urls(arguments) {
+                    self.open_url(&url, window, cx);
+                }
+            }
+        }
+    }
+
+    fn page_reported(&mut self, page: PageId, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The tab may have closed while the event waited.
+        let Some(id) = self.pages.iter().find(|(_, loaded)| loaded.page.id() == page).map(|(&id, _)| id) else { return };
+        let is_selected = self.store.selected() == Some(id);
+        let Some(loaded) = self.pages.get_mut(&id) else { return };
+        match event {
+            PageEvent::Painted => {
+                if is_selected {
+                    self.page_view.update(cx, |view, cx| view.painted(window, cx));
+                }
+            }
+            PageEvent::Title(title) => {
+                loaded.title = title.clone();
+                self.store.note_title(id, &title);
+                self.changed(window, cx);
+            }
+            PageEvent::Url(url) => {
+                self.store.note_url(id, &url);
+                self.changed(window, cx);
+            }
+            PageEvent::Loading { loading, back, forward } => {
+                (loaded.loading, loaded.back, loaded.forward) = (loading, back, forward);
+                if loading {
+                    loaded.progress = 0.;
+                }
+                cx.notify();
+            }
+            PageEvent::Progress(progress) => {
+                loaded.progress = progress;
+                cx.notify();
+            }
+            PageEvent::Loaded(url) => {
+                self.history.visited(&url, &loaded.title, Timestamp::now());
+                self.save_soon(cx);
+            }
+            PageEvent::Failed(reason) => self.show_toast(format!("The page didn't load ({reason})"), cx),
+            PageEvent::Favicon { host, png } => {
+                self.favicons.put(&host, png);
+                cx.notify();
+            }
+            PageEvent::OpenTab { url, background } => self.open_from(id, &url, background, window, cx),
+            PageEvent::Popup { page, url, background } => {
+                let profile = loaded.profile;
+                let url = if url.is_empty() { "about:blank" } else { &url };
+                let tab = self.store.open_tab(url, Placement::FromLink { source: id, background }, Timestamp::now());
+                self.attach(tab, page, profile);
+                self.changed(window, cx);
+            }
+            PageEvent::External(url) => {
+                let scheme = url.split(':').next().unwrap_or_default().to_owned();
+                self.ask(
+                    Question {
+                        title: format!("Open this {scheme} link in another app?"),
+                        detail: url.clone(),
+                        yes: "Open".to_owned(),
+                        no: Some("Cancel".to_owned()),
+                        answer: Box::new(move |_, open, _, cx| {
+                            if open {
+                                cx.open_url(&url);
+                            }
+                        }),
+                    },
+                    window,
+                    cx,
+                );
+            }
+            PageEvent::Ask(ask) => {
+                let answer = ask.answer;
+                self.ask(
+                    Question {
+                        title: ask.title,
+                        detail: ask.detail,
+                        yes: ask.yes.to_owned(),
+                        no: ask.no.map(str::to_owned),
+                        answer: Box::new(move |_, yes, _, _| answer(yes)),
+                    },
+                    window,
+                    cx,
+                );
+            }
+            PageEvent::PickFiles(pick) => self.pick_files(pick, cx),
+            PageEvent::Menu(menu) => {
+                if is_selected {
+                    self.show_page_menu(id, menu, cx);
+                }
+            }
+            PageEvent::Cursor(cursor) => {
+                if is_selected {
+                    self.page_view.update(cx, |view, cx| {
+                        view.cursor = cursor;
+                        cx.notify();
+                    });
+                }
+            }
+            PageEvent::Fullscreen(fullscreen) => {
+                if is_selected {
+                    self.set_page_fullscreen(fullscreen, window, cx);
+                }
+            }
+            PageEvent::Matches(count) => {
+                if is_selected && self.find_open {
+                    self.matches = Some(count);
+                    cx.notify();
+                }
+            }
+            PageEvent::Closed => self.close_tab(id, window, cx),
+            PageEvent::Crashed => {
+                loaded.loading = false;
+                self.show_toast("The page crashed. Refresh to load it again.", cx);
+            }
+        }
+    }
+
+    fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
+        self.questions.push_back(question);
+        self.ask_next(window, cx);
+    }
+
+    fn ask_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking {
+            return;
+        }
+        let Some(question) = self.questions.pop_front() else { return };
+        self.asking = true;
+        let buttons: Vec<&str> = std::iter::once(question.yes.as_str()).chain(question.no.as_deref()).collect();
+        let detail = Some(question.detail.as_str()).filter(|detail| !detail.is_empty());
+        let chosen = window.prompt(PromptLevel::Info, &question.title, detail, &buttons, cx);
+        let answer = question.answer;
+        cx.spawn_in(window, async move |this, cx| {
+            let yes = matches!(chosen.await, Ok(0));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.asking = false;
+                answer(this, yes, window, cx);
+                this.ask_next(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn pick_files(&mut self, pick: FilePick, cx: &mut Context<Self>) {
+        let FilePick { save_as, folders, multiple, answer } = pick;
+        if let Some(name) = save_as {
+            let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
+            let name = Path::new(&name).file_name().map(|name| name.to_string_lossy().into_owned());
+            let chosen = cx.prompt_for_new_path(&folder, name.as_deref());
+            cx.background_executor().spawn(async move { answer(chosen.await.ok().and_then(Result::ok).flatten().map(|path| vec![path])) }).detach();
+        } else {
+            let chosen = cx.prompt_for_paths(PathPromptOptions { files: !folders, directories: folders, multiple, prompt: None });
+            cx.background_executor().spawn(async move { answer(chosen.await.ok().and_then(Result::ok).flatten()) }).detach();
+        }
+    }
+
+    // Tabs
+
+    /// An address from another program, the command line or the command bar.
+    pub fn open_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.open_tab(url, Placement::Foreground, Timestamp::now());
+        self.changed(window, cx);
+    }
+
+    /// A link, in a tab next to the one it is on. In the background it loads at once.
+    pub fn open_from(&mut self, source: Id, url: &str, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.store.open_tab(url, Placement::FromLink { source, background }, Timestamp::now());
+        self.ensure_page(tab);
+        self.changed(window, cx);
+    }
+
+    /// What the command bar was given.
+    pub fn go_to(&mut self, url: &str, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.store.selected().filter(|_| mode == Mode::EditAddress) else {
+            self.open_url(url, window, cx);
+            return;
+        };
+        self.store.note_url(id, url);
+        // Without a page, `changed` makes one on the new address.
+        if let Some(loaded) = self.pages.get(&id) {
+            loaded.page.load(url);
+        }
+        self.changed(window, cx);
+    }
+
+    pub fn select(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.select(id, Timestamp::now());
+        self.changed(window, cx);
+    }
+
+    pub fn open_item(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.item(id).is_some_and(SidebarItem::is_folder) {
+            self.store.toggle_folder(id);
+            self.changed(window, cx);
+        } else {
+            self.select(id, window, cx);
+        }
+    }
+
+    pub fn focus_space(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.focus_space(id);
+        self.changed(window, cx);
+    }
+
+    pub fn close_tab(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        // Chromium doesn't say here which pages play sound, so none counts as playing.
+        let closed = self.store.close(id, false, |id| self.pages.contains_key(&id), Timestamp::now());
+        match closed {
+            Closed::Nothing => return,
+            Closed::Pinned(PinnedClose::KeepPage) => {}
+            Closed::Pinned(PinnedClose::GoHome) => {
+                if let (Some(loaded), Some(url)) = (self.pages.get(&id), self.url(id)) {
+                    loaded.page.load(&url);
+                }
+            }
+            Closed::Archived | Closed::Pinned(PinnedClose::Unload) => self.drop_page(id),
+        }
+        self.changed(window, cx);
+    }
+
+    fn auto_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = self.store.auto_archive(&HashSet::new(), Timestamp::now());
+        if !gone.is_empty() {
+            self.drop_pages(&gone);
+            self.changed(window, cx);
+        }
+    }
+
+    pub fn delete_folder(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = self.store.delete_folder(id, Timestamp::now());
+        self.drop_pages(&gone);
+        self.changed(window, cx);
+    }
+
+    pub fn drop_item(&mut self, id: Id, target: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if id != target && self.store.drop_on(id, target) {
+            self.changed(window, cx);
+        }
+    }
+
+    fn url(&self, id: Id) -> Option<String> {
+        self.store.item(id).and_then(SidebarItem::tab).map(|tab| tab.url.clone())
+    }
+
+    // Commands
+
+    pub fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Timestamp::now();
+        let selected = self.store.selected();
+        let page = self.selected_page().cloned();
+        match action {
+            Action::NewTab => self.open_command_bar(Mode::NewTab, "", window, cx),
+            Action::OpenCommandBar => {
+                let url = selected.and_then(|id| self.url(id)).filter(|url| url != "about:blank").unwrap_or_default();
+                self.open_command_bar(if selected.is_some() { Mode::EditAddress } else { Mode::NewTab }, &url, window, cx);
+            }
+            Action::CloseTab => match selected {
+                Some(id) => self.close_tab(id, window, cx),
+                None => self.show_toast("No tab is open. Ctrl+Q quits.", cx),
+            },
+            Action::ReopenClosedTab => match self.store.reopen_last(now) {
+                Some(_) => self.changed(window, cx),
+                None => self.show_toast("No closed tab to restore", cx),
+            },
+            Action::CopyUrl => {
+                if let Some(url) = selected.and_then(|id| self.url(id)) {
+                    self.copy_text(url, "Copied the URL", cx);
+                }
+            }
+            Action::Find => {
+                if page.is_some() {
+                    self.open_find_bar(window, cx);
+                }
+            }
+            Action::FindNext => self.find_step(true, cx),
+            Action::FindPrevious => self.find_step(false, cx),
+            Action::ToggleSidebar => {
+                self.store.update_session(Session::toggle_sidebar);
+                self.sidebar_out = false;
+                self.changed(window, cx);
+            }
+            Action::ToggleSidebarOnHover => {
+                self.store.update_session(Session::toggle_sidebar_on_hover);
+                self.sidebar_out = false;
+                self.changed(window, cx);
+                // Nothing on screen says where the sidebar went.
+                if self.store.session().sidebar() == SidebarMode::OnHover {
+                    self.show_toast("The sidebar comes out at the left edge", cx);
+                }
+            }
+            Action::Reload | Action::HardReload => {
+                if let Some(page) = page {
+                    page.reload(action == Action::HardReload);
+                }
+            }
+            Action::Stop => {
+                if let Some(page) = page {
+                    page.stop();
+                }
+            }
+            Action::GoBack => {
+                if let Some(page) = page {
+                    page.go_back();
+                }
+            }
+            Action::GoForward => {
+                if let Some(page) = page {
+                    page.go_forward();
+                }
+            }
+            Action::ZoomIn | Action::ZoomOut | Action::ResetZoom => {
+                if let Some(page) = page {
+                    let factor = if action == Action::ResetZoom { Some(1.0) } else { zoom::next(page.zoom(), action == Action::ZoomIn) };
+                    if let Some(factor) = factor {
+                        page.set_zoom(factor);
+                    }
+                    self.show_toast(zoom::label(page.zoom()), cx);
+                }
+            }
+            Action::DevTools => {
+                if let Some(page) = page {
+                    page.show_dev_tools();
+                }
+            }
+            Action::Fullscreen => window.toggle_fullscreen(),
+            Action::NewFolder => self.open_command_bar(Mode::Name(Naming::NewFolder), "", window, cx),
+            Action::NewSpace => self.open_command_bar(Mode::Name(Naming::NewSpace), "", window, cx),
+            Action::RenameSpace => {
+                let title = self.store.focused_space().title.clone();
+                self.open_command_bar(Mode::Name(Naming::Space), &title, window, cx);
+            }
+            Action::DeleteSpace => self.ask_delete_space(window, cx),
+            Action::ClearToday => {
+                let gone = self.store.clear_today(&HashSet::new(), now);
+                self.drop_pages(&gone);
+                self.changed(window, cx);
+            }
+            Action::NextTab | Action::PreviousTab => {
+                self.store.step_tab(action == Action::NextTab, now);
+                self.changed(window, cx);
+            }
+            Action::RecentTab => {
+                self.store.select_recent(now);
+                self.changed(window, cx);
+            }
+            Action::NextSpace | Action::PreviousSpace => {
+                self.store.step_space(action == Action::NextSpace);
+                self.changed(window, cx);
+            }
+            Action::NextTheme => {
+                self.store.next_theme();
+                self.changed(window, cx);
+            }
+            Action::PinTab | Action::FavoriteTab | Action::RenameTab | Action::DuplicateTab | Action::ResetTab | Action::MuteTab => {
+                if let Some(id) = selected {
+                    self.run_on_tab(action, id, window, cx);
+                }
+            }
+            Action::Quit => {
+                self.closing(window, cx);
+                window.remove_window();
+                cx.quit();
+            }
+        }
+    }
+
+    pub fn run_on_tab(&mut self, action: Action, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Action::PinTab => self.store.toggle_pinned(id),
+            Action::FavoriteTab => self.store.toggle_favorite(id),
+            Action::RenameTab => {
+                let name = self.store.item(id).map(SidebarItem::display_title).unwrap_or_default();
+                self.open_command_bar(Mode::Name(Naming::Item(id)), &name, window, cx);
+                return;
+            }
+            Action::DuplicateTab => {
+                if let Some(url) = self.url(id) {
+                    self.store.open_tab(&url, Placement::FromLink { source: id, background: false }, Timestamp::now());
+                }
+            }
+            Action::ResetTab => {
+                let pinned = self.store.section(id).is_some_and(|section| section != Section::Today);
+                let home = if pinned { self.store.reset_tab(id) } else { None };
+                if let (Some(home), Some(loaded)) = (home, self.pages.get(&id)) {
+                    loaded.page.load(&home);
+                }
+            }
+            Action::MuteTab => {
+                let muted = self.store.item(id).and_then(SidebarItem::tab).is_some_and(|tab| !tab.muted);
+                if let Some(loaded) = self.pages.get(&id) {
+                    loaded.page.set_muted(muted);
+                }
+                self.store.set_muted(id, muted);
+            }
+            _ => return,
+        }
+        self.changed(window, cx);
+    }
+
+    fn ask_delete_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.spaces().len() < 2 {
+            self.show_toast("This is your only space", cx);
+            return;
+        }
+        let question = Question {
+            title: format!("Delete {}?", self.store.focused_space().title),
+            detail: "Its tabs go to the archive. Its folders are removed.".to_owned(),
+            yes: "Delete".to_owned(),
+            no: Some("Cancel".to_owned()),
+            answer: Box::new(|this, delete, window, cx| {
+                if delete {
+                    let gone = this.store.delete_focused_space(Timestamp::now());
+                    this.drop_pages(&gone);
+                    this.changed(window, cx);
+                }
+            }),
+        };
+        self.ask(question, window, cx);
+    }
+
+    // The sidebar over the page
+
+    /// The mouse is `x` from the window's left edge, or has left the window.
+    fn mouse_moved(&mut self, x: Option<f32>, pressed: bool, cx: &mut Context<Self>) {
+        // A press keeps things as they are: a text selection may run to the edge, a tab may be dragged past
+        // the sidebar. So does a menu, which can lie beside the sidebar it came from.
+        if pressed || self.menu.is_some() || cx.has_active_drag() {
+            return;
+        }
+        let session = self.store.session();
+        let may = session.sidebar() == SidebarMode::OnHover && !self.page_fullscreen;
+        // What waits for an answer isn't covered. A sidebar already out can stay.
+        let may = may && (self.sidebar_out || (self.command_bar.is_none() && !self.asking));
+        let out = may && x.is_some_and(|x| floating_sidebar_is_out(self.sidebar_out, x, session.sidebar_width));
+        if out != self.sidebar_out {
+            self.sidebar_out = out;
+            cx.notify();
+        }
+    }
+
+    /// Hears of the mouse everywhere in the window, also where something else takes it.
+    fn watch_mouse(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let browser = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let on = browser.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let x = (event.position.x - bounds.left()).as_f32();
+                        on.update(cx, |this, cx| this.mouse_moved(Some(x), event.pressed_button.is_some(), cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        browser.update(cx, |this, cx| this.mouse_moved(None, event.pressed_button.is_some(), cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn render_floating_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let away = -(self.store.session().sidebar_width as f32 + FLOATING_MARGIN);
+        div()
+            .id("floating-sidebar")
+            .occlude()
+            .absolute()
+            .top(px(FLOATING_MARGIN))
+            .bottom(px(FLOATING_MARGIN))
+            .rounded(px(WINDOW_CORNER))
+            .bg(self.look.window())
+            .shadow(shadow(4., 18., 0.28))
+            .child(self.render_sidebar(window, cx))
+            .child(self.render_sidebar_edge())
+            .with_animation("slide-in", Animation::new(SLIDE_TIME).with_easing(ease_out_quint()), move |sidebar, done| {
+                sidebar.left(px(away + (FLOATING_MARGIN - away) * done))
+            })
+    }
+
+    // Drawing
+
+    fn render_page(&self, sidebar: bool, bare: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = self.look;
+        let margin = px(if bare { 0. } else { PAGE_MARGIN });
+        let corner = px(if bare { 0. } else { PAGE_CORNER });
+        self.page_view.update(cx, |view, _| view.corner = corner);
+        let progress = self.selected_loaded().filter(|loaded| loaded.loading).map(|loaded| loaded.progress as f32);
+        let page = if self.store.selected().is_some() {
+            None
+        } else {
+            let hint = div().absolute().inset_0().flex().items_center().justify_center().text_size(px(14.)).text_color(look.ink(0.4)).child("Ctrl+T opens a tab");
+            Some(hint)
+        };
+        div().flex_1().min_w_0().h_full().py(margin).pr(margin).pl(if sidebar { px(0.) } else { margin }).child(
+            div()
+                .relative()
+                .size_full()
+                .overflow_hidden()
+                .rounded(corner)
+                .bg(look.panel())
+                .when(!bare, |card| card.shadow(shadow(1., 4., 0.22)))
+                .child(self.page_view.clone())
+                .children(page)
+                .children(progress.map(|progress| div().absolute().top_0().left_0().h(px(2.)).w(gpui::relative(progress.clamp(0., 1.))).bg(look.ink(0.45))))
+                .children(self.render_find_bar(cx)),
+        )
+    }
+
+    /// Lies over the gap between the sidebar and the page.
+    fn render_sidebar_edge(&self) -> impl IntoElement {
+        div()
+            .id("sidebar-edge")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(self.store.session().sidebar_width as f32 - 5.))
+            .w(px(7.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| Empty))
+    }
+}
+
+impl Render for Browser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bare = self.page_fullscreen;
+        let mode = self.store.session().sidebar();
+        let sidebar = !bare && mode == SidebarMode::Shown;
+        let floating = !bare && mode == SidebarMode::OnHover && self.sidebar_out;
+        // The system draws no frame when the window has to: then the shadow and the edges are made here.
+        let tiling = match window.window_decorations() {
+            Decorations::Client { tiling } if !window.is_fullscreen() => Some(tiling),
+            _ => None,
+        };
+        let frame = px(FRAME);
+        window.set_client_inset(if tiling.is_some() { frame } else { px(0.) });
+
+        let content = div()
+            .id("window")
+            .relative()
+            .size_full()
+            .flex()
+            .overflow_hidden()
+            .bg(self.look.window())
+            .cursor(CursorStyle::Arrow)
+            .when_some(tiling, |window, tiling| {
+                let corner = px(WINDOW_CORNER);
+                window
+                    .when(!(tiling.top || tiling.left), |window| window.rounded_tl(corner))
+                    .when(!(tiling.top || tiling.right), |window| window.rounded_tr(corner))
+                    .when(!(tiling.bottom || tiling.left), |window| window.rounded_bl(corner))
+                    .when(!(tiling.bottom || tiling.right), |window| window.rounded_br(corner))
+                    .when(!tiling.is_tiled(), |window| window.shadow(shadow(1., FRAME / 2., 0.35)))
+            })
+            // What is on the window isn't on its edge.
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<SidebarEdge>, _, cx| {
+                let left = if this.sidebar_out { FLOATING_MARGIN } else { 0. };
+                let width = ((event.event.position.x - event.bounds.left()).as_f32() - left) as i32;
+                let width = width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+                if width != this.store.session().sidebar_width {
+                    this.store.update_session(|session| session.sidebar_width = width);
+                    this.save_soon(cx);
+                    cx.notify();
+                }
+            }))
+            .when(sidebar, |content| content.child(self.render_sidebar(window, cx)))
+            .child(self.render_page(sidebar, bare, cx))
+            .when(sidebar, |content| content.child(self.render_sidebar_edge()))
+            // With the sidebar away, the room above the page is what moves the window.
+            .when(!sidebar && !bare, |content| {
+                content.child(div().absolute().top_0().left_0().right_0().h(px(PAGE_MARGIN)).on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, cx| {
+                    if event.click_count == 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                    cx.stop_propagation();
+                }))
+            })
+            .when(floating, |content| content.child(self.render_floating_sidebar(window, cx)))
+            .when(mode == SidebarMode::OnHover, |content| content.child(self.watch_mouse(cx)))
+            .children(self.render_toast())
+            .children(self.render_command_bar(cx))
+            .children(self.render_menu(cx));
+
+        div()
+            .id("frame")
+            .size_full()
+            .on_action(cx.listener(|this, run: &Run, window, cx| this.run(run.0, window, cx)))
+            .on_action(cx.listener(|this, place: &GoToTab, window, cx| {
+                if let Some(&tab) = this.store.tabs_on_screen().get(place.0) {
+                    this.select(tab, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, place: &GoToSpace, window, cx| {
+                if let Some(space) = this.store.spaces().get(place.0).map(|space| space.id) {
+                    this.focus_space(space, window, cx);
+                }
+            }))
+            .when_some(tiling, |outer, tiling| {
+                outer
+                    .when(!tiling.top, |outer| outer.pt(frame))
+                    .when(!tiling.bottom, |outer| outer.pb(frame))
+                    .when(!tiling.left, |outer| outer.pl(frame))
+                    .when(!tiling.right, |outer| outer.pr(frame))
+                    .child(edge_cursor())
+                    .on_mouse_move(|_, window, _| window.refresh())
+                    .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+                        if let Some(edge) = resize_edge(event.position, window.viewport_size()) {
+                            window.start_window_resize(edge);
+                        }
+                    })
+            })
+            .child(content)
+    }
+}
+
+/// Shows on which edge or corner of the window the mouse is.
+fn edge_cursor() -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        |_, hitbox, window, _| {
+            let Some(edge) = resize_edge(window.mouse_position(), window.viewport_size()) else { return };
+            let cursor = match edge {
+                ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+                ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+                ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+                ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+            };
+            window.set_cursor_style(cursor, &hitbox);
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn resize_edge(at: Point<Pixels>, window: Size<Pixels>) -> Option<ResizeEdge> {
+    let frame = px(FRAME);
+    let (left, right) = (at.x < frame, at.x > window.width - frame);
+    let (top, bottom) = (at.y < frame, at.y > window.height - frame);
+    match (top, bottom, left, right) {
+        (true, _, true, _) => Some(ResizeEdge::TopLeft),
+        (true, _, _, true) => Some(ResizeEdge::TopRight),
+        (_, true, true, _) => Some(ResizeEdge::BottomLeft),
+        (_, true, _, true) => Some(ResizeEdge::BottomRight),
+        (true, ..) => Some(ResizeEdge::Top),
+        (_, true, ..) => Some(ResizeEdge::Bottom),
+        (_, _, true, _) => Some(ResizeEdge::Left),
+        (_, _, _, true) => Some(ResizeEdge::Right),
+        _ => None,
+    }
+}
