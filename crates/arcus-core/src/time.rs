@@ -1,4 +1,4 @@
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, Local, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 /// A date in Cra's files: ISO 8601 in UTC with whole seconds. Swift's `.iso8601` strategy refuses
@@ -22,6 +22,16 @@ impl Timestamp {
 
     pub fn plus_seconds(self, seconds: i64) -> Self {
         Timestamp(self.0 + TimeDelta::seconds(seconds))
+    }
+
+    /// The day it was where the computer is.
+    pub fn day(self) -> NaiveDate {
+        self.0.with_timezone(&Local).date_naive()
+    }
+
+    /// "14:05", where the computer is.
+    pub fn time_of_day(self) -> String {
+        self.0.with_timezone(&Local).format("%H:%M").to_string()
     }
 }
 

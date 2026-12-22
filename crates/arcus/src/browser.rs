@@ -12,8 +12,8 @@ use arcus_core::{
     actions::Action,
     close_successor::PinnedClose,
     downloads::Downloads,
-    history::History,
-    internal::SettingsPage,
+    history::{self, History},
+    internal::{InternalPage, SettingsPage},
     language::{self, Language, t, t_with},
     model::{SidebarDocument, SidebarItem},
     paths::Paths,
@@ -174,8 +174,11 @@ pub struct Browser {
     pub find_open: bool,
     pub find_field: Entity<TextField>,
     pub matches: Option<u32>,
-    /// The settings page in front, as last drawn up by `show_selected`.
-    settings_shown: Option<SettingsPage>,
+    /// The page of Arcus's own in front, as last drawn up by `show_selected`.
+    internal_shown: Option<InternalPage>,
+    pub history_field: Entity<TextField>,
+    /// What the history page lists, while it is in front.
+    pub history_rows: Vec<history::Row>,
     /// The space the settings edit. None is the one in front.
     pub settings_space: Option<Id>,
     pub space_field: Entity<TextField>,
@@ -208,6 +211,7 @@ impl Browser {
         let page_view = cx.new(|cx| PageView::new(window, cx));
         let command_field = cx.new(TextField::new);
         let find_field = cx.new(TextField::new);
+        let history_field = cx.new(TextField::new);
         let space_field = cx.new(TextField::new);
         let emoji_field = cx.new(TextField::new);
         let subscriptions = vec![
@@ -215,6 +219,7 @@ impl Browser {
             cx.subscribe_in(&emoji_field, window, |this, _, _: &Changed, window, cx| this.space_emoji_typed(window, cx)),
             cx.subscribe(&command_field, |this, _, _: &Changed, cx| this.update_suggestions(cx)),
             cx.subscribe(&find_field, |this, _, _: &Changed, cx| this.find(cx)),
+            cx.subscribe(&history_field, |this, _, _: &Changed, cx| this.fill_history(cx)),
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.paint_theme(window);
                 cx.notify();
@@ -268,7 +273,9 @@ impl Browser {
             find_open: false,
             find_field,
             matches: None,
-            settings_shown: None,
+            internal_shown: None,
+            history_field,
+            history_rows: Vec::new(),
             settings_space: None,
             space_field,
             emoji_field,
@@ -417,11 +424,18 @@ impl Browser {
             self.downloads_panel = None;
             self.close_menu(cx);
         }
-        // A settings page may have had a field with the keyboard, which is gone with it.
-        let settings = self.settings_page();
-        let is_another_settings = std::mem::replace(&mut self.settings_shown, settings) != settings;
-        if (is_another || is_another_settings) && self.command_bar.is_none() {
+        // A page of Arcus's own may have had a field with the keyboard, which is gone with it.
+        let internal = self.internal_page();
+        let is_another_internal = std::mem::replace(&mut self.internal_shown, internal) != internal;
+        if (is_another || is_another_internal) && self.command_bar.is_none() {
             self.focus_page(window, cx);
+        }
+        if is_another_internal {
+            if internal == Some(InternalPage::History) {
+                self.start_history(window, cx);
+            } else {
+                self.history_rows = Vec::new();
+            }
         }
         self.fill_space_fields(window, cx);
     }
@@ -484,9 +498,9 @@ impl Browser {
         self.pages.contains_key(&id)
     }
 
-    /// Its page isn't loaded, so a click will take a moment. The settings have none to load.
+    /// Its page isn't loaded, so a click will take a moment. Those Arcus draws have none to load.
     pub fn is_asleep(&self, id: Id) -> bool {
-        !self.is_loaded(id) && !self.url(id).is_some_and(|url| SettingsPage::parse(&url).is_some())
+        !self.is_loaded(id) && !self.url(id).is_some_and(|url| InternalPage::parse(&url).is_some())
     }
 
     pub fn is_loading(&self, id: Id) -> bool {
@@ -497,7 +511,7 @@ impl Browser {
     /// page: a page can't change profile. None for the settings, which Arcus draws.
     fn ensure_page(&mut self, id: Id) -> Option<Page> {
         let tab = self.store.item(id)?.tab()?;
-        if SettingsPage::parse(&tab.url).is_some() {
+        if InternalPage::parse(&tab.url).is_some() {
             self.drop_page(id);
             return None;
         }
@@ -581,6 +595,7 @@ impl Browser {
             }
             PageEvent::Loaded(url) => {
                 self.history.visited(&url, &loaded.title, Timestamp::now());
+                self.fill_history(cx);
                 self.save_soon(cx);
             }
             PageEvent::Failed(reason) => self.show_toast(t_with("The page didn't load ({})", &reason), cx),
@@ -704,8 +719,8 @@ impl Browser {
 
     /// An address from another program, the command line or the command bar.
     pub fn open_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = SettingsPage::parse(url) {
-            self.open_settings(page, window, cx);
+        if let Some(page) = InternalPage::parse(url) {
+            self.open_internal(page, window, cx);
             return;
         }
         self.store.open_tab(url, Placement::Foreground, Timestamp::now());
@@ -721,8 +736,8 @@ impl Browser {
 
     /// What the command bar was given.
     pub fn go_to(&mut self, url: &str, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        // The settings don't take the place of a page someone is on.
-        let stays = mode == Mode::EditAddress && SettingsPage::parse(url).is_none();
+        // Arcus's own pages don't take the place of one someone is on.
+        let stays = mode == Mode::EditAddress && InternalPage::parse(url).is_none();
         let Some(id) = self.store.selected().filter(|_| stays) else {
             self.open_url(url, window, cx);
             return;
@@ -805,10 +820,11 @@ impl Browser {
         }
         match action {
             Action::Downloads => self.toggle_downloads(window, cx),
+            Action::History => self.open_internal(InternalPage::History, window, cx),
             Action::NewTab => self.open_command_bar(Mode::NewTab, "", window, cx),
             Action::OpenCommandBar => {
                 let url = selected.and_then(|id| self.url(id)).filter(|url| url != "about:blank").unwrap_or_default();
-                let url = SettingsPage::parse(&url).map_or(url, SettingsPage::address);
+                let url = InternalPage::parse(&url).map_or(url, InternalPage::address);
                 self.open_command_bar(if selected.is_some() { Mode::EditAddress } else { Mode::NewTab }, &url, window, cx);
             }
             Action::CloseTab => match selected {
@@ -1019,7 +1035,7 @@ impl Browser {
                 if clear {
                     this.history.clear();
                     this.save_soon(cx);
-                    cx.notify();
+                    this.fill_history(cx);
                 }
             }),
         };
@@ -1102,7 +1118,10 @@ impl Browser {
             let hint = div().absolute().inset_0().flex().items_center().justify_center().text_size(px(14.)).text_color(look.ink(0.4)).child(t("Ctrl+T opens a tab"));
             Some(hint)
         };
-        let settings = self.settings_page().map(|page| self.render_settings(page, window, cx));
+        let internal = self.internal_page().map(|page| match page {
+            InternalPage::Settings(page) => self.render_settings(page, window, cx),
+            InternalPage::History => self.render_history(cx),
+        });
         div().flex_1().min_w_0().h_full().py(margin).pr(margin).pl(if sidebar { px(0.) } else { margin }).child(
             div()
                 .relative()
@@ -1113,7 +1132,7 @@ impl Browser {
                 .when(!bare, |card| card.shadow(shadow(1., 4., 0.22)))
                 .child(self.page_view.clone())
                 .children(page)
-                .children(settings)
+                .children(internal)
                 .children(progress.map(|progress| div().absolute().top_0().left_0().h(px(2.)).w(gpui::relative(progress.clamp(0., 1.))).bg(look.ink(0.45))))
                 .children(self.render_find_bar(cx)),
         )

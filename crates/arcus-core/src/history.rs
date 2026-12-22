@@ -4,7 +4,7 @@ use std::{cmp::Reverse, collections::HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Timestamp, model::Extra, typed_url};
+use crate::{Timestamp, language, model::Extra, typed_url};
 
 const KEPT: usize = 10_000;
 
@@ -21,6 +21,13 @@ pub struct HistoryEntry {
     pub typed_count: Option<u64>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// A line of the history page.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Day(String),
+    Page { url: String, title: String, host: String, time: String },
 }
 
 #[derive(Debug, Default)]
@@ -49,6 +56,46 @@ impl History {
         self.entries.clear();
         self.index.clear();
         self.dirty = true;
+    }
+
+    pub fn remove(&mut self, url: &str) {
+        self.entries.retain(|entry| entry.url != url);
+        self.reindex();
+        self.dirty = true;
+    }
+
+    /// The visited pages that have every word of `query` in their title or address, last seen first, by day.
+    pub fn rows(&self, query: &str, now: Timestamp) -> Vec<Row> {
+        let query = query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut found: Vec<&HistoryEntry> = self
+            .entries
+            .iter()
+            // An address that was typed but never answered isn't a visit.
+            .filter(|entry| entry.visit_count > 0)
+            .filter(|entry| {
+                let (title, url) = (entry.title.to_lowercase(), entry.url.to_lowercase());
+                words.iter().all(|word| title.contains(word) || url.contains(word))
+            })
+            .collect();
+        found.sort_by_key(|entry| Reverse(entry.last_visit));
+
+        let today = now.day();
+        let mut rows = Vec::with_capacity(found.len());
+        let mut before = None;
+        for entry in found {
+            let day = entry.last_visit.day();
+            if before.replace(day) != Some(day) {
+                rows.push(Row::Day(language::day(day, today)));
+            }
+            rows.push(Row::Page {
+                url: entry.url.clone(),
+                title: if entry.title.is_empty() { entry.url.clone() } else { entry.title.clone() },
+                host: typed_url::display_host(&entry.url).unwrap_or_default(),
+                time: entry.last_visit.time_of_day(),
+            });
+        }
+        rows
     }
 
     fn entry(&mut self, url: &str, now: Timestamp) -> &mut HistoryEntry {
@@ -115,6 +162,26 @@ mod tests {
         history.visited("about:blank", "", now);
         assert_eq!(history.entries().len(), 1);
         assert_eq!((history.entries()[0].visit_count, history.entries()[0].title.as_str()), (2, "Example"));
+    }
+
+    #[test]
+    fn rows_are_by_day_and_searched_by_word() {
+        let now = Timestamp::now();
+        let mut history = History::default();
+        history.visited("https://old.example/", "Old Page", now.plus_seconds(-3 * 86_400));
+        history.visited("https://new.example/", "New Page", now);
+        history.typed("https://never.example/", now);
+        let titles = |query: &str| {
+            let rows = history.rows(query, now);
+            rows.into_iter().map(|row| if let Row::Page { title, .. } = row { title } else { "day".to_owned() }).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(""), ["day", "New Page", "day", "Old Page"]);
+        assert_eq!(titles("page OLD"), ["day", "Old Page"]);
+        assert!(titles("nothing").is_empty());
+
+        history.remove("https://old.example/");
+        history.visited("https://new.example/", "", now);
+        assert_eq!(history.entries()[0].visit_count, 2);
     }
 
     #[test]

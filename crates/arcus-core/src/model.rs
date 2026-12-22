@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{Id, Timestamp, internal::SettingsPage, language::t, theme::SpaceTheme, typed_url};
+use crate::{Id, Timestamp, internal::InternalPage, language::t, theme::SpaceTheme, typed_url};
 
 pub type Extra = Map<String, Value>;
 
@@ -211,9 +211,11 @@ impl SidebarItem {
         if let Some(title) = self.title.as_deref().filter(|title| !title.is_empty()) {
             return title.to_owned();
         }
+        if let Some(page) = self.tab().and_then(|tab| InternalPage::parse(&tab.url)) {
+            return t(page.title()).to_owned();
+        }
         match &self.data {
             ItemData::Tab { tab } if tab.url.is_empty() || tab.url == "about:blank" => t("New Tab").to_owned(),
-            ItemData::Tab { tab } if SettingsPage::parse(&tab.url).is_some() => t("Settings").to_owned(),
             ItemData::Tab { tab } if !tab.saved_title.is_empty() => tab.saved_title.clone(),
             ItemData::Tab { tab } => typed_url::host(&tab.url).unwrap_or_else(|| tab.url.clone()),
             ItemData::Split { .. } => t("Split View").to_owned(),

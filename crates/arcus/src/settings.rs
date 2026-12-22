@@ -2,7 +2,7 @@
 
 use arcus_core::{
     Id, Timestamp, actions, emoji,
-    internal::SettingsPage,
+    internal::{InternalPage, SettingsPage},
     language::{Language, t, t_with},
     model::Space,
     search::SearchEngine,
@@ -26,15 +26,26 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 
 impl Browser {
-    /// The settings page in front.
-    pub fn settings_page(&self) -> Option<SettingsPage> {
-        SettingsPage::parse(&self.store.item(self.store.selected()?)?.tab()?.url)
+    /// The page of Arcus's own in front.
+    pub fn internal_page(&self) -> Option<InternalPage> {
+        InternalPage::parse(&self.store.item(self.store.selected()?)?.tab()?.url)
     }
 
-    /// Goes to the space's settings tab, or opens one.
+    pub fn settings_page(&self) -> Option<SettingsPage> {
+        match self.internal_page()? {
+            InternalPage::Settings(page) => Some(page),
+            InternalPage::History => None,
+        }
+    }
+
     pub fn open_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
-        let is_settings = |id: &Id| self.url(*id).is_some_and(|url| SettingsPage::parse(&url).is_some());
-        let open = self.store.selected().filter(is_settings).or_else(|| self.store.tabs_in_focused_space().into_iter().find(is_settings));
+        self.open_internal(InternalPage::Settings(page), window, cx);
+    }
+
+    /// Goes to the space's tab for it, or opens one. The settings share a tab.
+    pub fn open_internal(&mut self, page: InternalPage, window: &mut Window, cx: &mut Context<Self>) {
+        let is_for_it = |id: &Id| self.url(*id).and_then(|url| InternalPage::parse(&url)).is_some_and(|other| other.title() == page.title());
+        let open = self.store.selected().filter(is_for_it).or_else(|| self.store.tabs_in_focused_space().into_iter().find(is_for_it));
         let now = Timestamp::now();
         match open {
             Some(id) => {
@@ -463,7 +474,7 @@ impl Browser {
             .child(div().size(px(16.)).rounded(px(8.)).bg(look.panel()))
     }
 
-    fn text_button(&self, id: &'static str, text: &'static str, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+    pub fn text_button(&self, id: &'static str, text: &'static str, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
         let look = self.look;
         div()
             .id(id)
@@ -478,7 +489,7 @@ impl Browser {
             .child(t(text))
     }
 
-    fn field(&self, field: &Entity<TextField>, width: f32, cx: &mut Context<Self>) -> Div {
+    pub fn field(&self, field: &Entity<TextField>, width: f32, cx: &mut Context<Self>) -> Div {
         let look = self.look;
         div()
             .w(px(width))

@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use chrono::{Datelike, NaiveDate};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -117,6 +118,25 @@ pub fn size(bytes: u64) -> String {
     format!("{} {}", if french { number.replace('.', ",") } else { number }, units[unit])
 }
 
+/// "Today", "Yesterday", or "Monday, December 21, 2026".
+pub fn day(day: NaiveDate, today: NaiveDate) -> String {
+    if day == today {
+        return t("Today").to_owned();
+    }
+    if Some(day) == today.pred_opt() {
+        return t("Yesterday").to_owned();
+    }
+    let (weekday, month) = (day.weekday().num_days_from_monday() as usize, day.month0() as usize);
+    if FRENCH.load(Ordering::Relaxed) {
+        const DAYS: [&str; 7] = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
+        const MONTHS: [&str; 12] =
+            ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+        let first = if day.day() == 1 { "er" } else { "" };
+        return format!("{} {}{first} {} {}", DAYS[weekday], day.day(), MONTHS[month], day.year());
+    }
+    day.format("%A, %B %-d, %Y").to_string()
+}
+
 fn french(text: &str) -> Option<&'static str> {
     Some(match text {
         // Commands
@@ -158,6 +178,7 @@ fn french(text: &str) -> Option<&'static str> {
         "Next Space" => "Espace suivant",
         "Previous Space" => "Espace précédent",
         "Use GNOME Keyring" => "Utiliser GNOME Keyring",
+        "History" => "Historique",
         "Downloads" => "Téléchargements",
         "Settings" => "Réglages",
         "Quit" => "Quitter",
@@ -201,6 +222,14 @@ fn french(text: &str) -> Option<&'static str> {
         "Cut" => "Couper",
         "Copy" => "Copier",
         "Paste" => "Coller",
+
+        // The history
+        "Search your history" => "Rechercher dans l'historique",
+        "The pages you visit will be here" => "Les pages visitées seront ici",
+        "No page matches" => "Aucune page ne correspond",
+        "Remove from History" => "Retirer de l'historique",
+        "Today" => "Aujourd'hui",
+        "Yesterday" => "Hier",
 
         // The downloads
         "No downloads yet" => "Aucun téléchargement pour l'instant",
@@ -364,6 +393,14 @@ mod tests {
             assert_eq!(french.matches("{}").count(), 1, "{text}");
             assert_eq!(french.contains("{what}"), text.contains("{what}"), "{text}");
         }
+    }
+
+    #[test]
+    fn days() {
+        let date = |day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        assert_eq!(day(date(23), date(23)), "Today");
+        assert_eq!(day(date(22), date(23)), "Yesterday");
+        assert_eq!(day(date(1), date(23)), "Tuesday, December 1, 2026");
     }
 
     #[test]

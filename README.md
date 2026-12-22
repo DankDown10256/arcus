@@ -19,6 +19,7 @@ It is an early version. Expect bugs, and don't make it your main browser yet.
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
 - Find in page, zoom, site permissions, developer tools
 - A list of your downloads, to follow, pause, cancel or open them
+- Your history by day, with a search
 - GNOME Keyring support on Linux, to keep the key that encrypts your cookies
 - Settings in a tab of their own: light or dark, search engine, language, and each space's name, emoji and colors.
   Type `arcus::settings` in the command bar
@@ -146,6 +147,7 @@ ARCUS_DATA_DIR=/tmp/arcus CEF_PATH=~/.local/share/cef cargo run -p arcus
 | Ctrl+Shift+K | Clear Today |
 | Ctrl+S | Show or hide the sidebar |
 | Ctrl+Shift+S | Show the sidebar only on hover |
+| Ctrl+H | History |
 | Ctrl+J | Downloads |
 | Ctrl+, | Settings |
 

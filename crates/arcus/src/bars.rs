@@ -2,13 +2,13 @@
 
 use arcus_core::{
     Id, Timestamp,
-    internal::SettingsPage,
+    internal::InternalPage,
     language::{t, t_with},
     suggestions::{self, Suggestion, Target},
 };
 use gpui::{ClickEvent, Context, FontWeight, KeyDownEvent, MouseButton, SharedString, Window, deferred, div, prelude::*, px};
 
-use crate::{assets::icon, browser::Browser, style::shadow};
+use crate::{assets::icon, browser::Browser, sidebar::internal_icon, style::shadow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -139,8 +139,7 @@ impl Browser {
                 }))
                 .child(
                     icon(match &row.target {
-                        Target::Open(url) if SettingsPage::parse(url).is_some() => "settings",
-                        Target::Open(_) => "globe",
+                        Target::Open(url) => InternalPage::parse(url).map_or("globe", internal_icon),
                         Target::Search(_) => "search",
                         Target::SwitchTo(_) => "switch",
                         Target::Run(_) => "command",

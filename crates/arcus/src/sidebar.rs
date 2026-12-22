@@ -6,7 +6,7 @@ use arcus_core::{
     Id,
     actions::Action,
     favorites,
-    internal::SettingsPage,
+    internal::InternalPage,
     language::t,
     model::{SidebarItem, Space},
     session::SidebarMode,
@@ -156,8 +156,8 @@ impl Browser {
     fn render_address(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.look;
         let url = self.store.selected().and_then(|id| self.store.item(id)).and_then(SidebarItem::tab).map(|tab| tab.url.as_str());
-        let settings = url.and_then(SettingsPage::parse).map(SettingsPage::address);
-        let shown = settings.or(url.and_then(typed_url::display_host)).or(url.filter(|url| *url != "about:blank").map(str::to_owned));
+        let internal = url.and_then(InternalPage::parse).map(InternalPage::address);
+        let shown = internal.or(url.and_then(typed_url::display_host)).or(url.filter(|url| *url != "about:blank").map(str::to_owned));
         div()
             .id("address")
             .flex_none()
@@ -329,8 +329,8 @@ impl Browser {
                 })
                 .into_any_element();
         }
-        if item.tab().is_some_and(|tab| SettingsPage::parse(&tab.url).is_some()) {
-            return icon("settings").size(px(size)).text_color(faint).into_any_element();
+        if let Some(page) = item.tab().and_then(|tab| InternalPage::parse(&tab.url)) {
+            return icon(internal_icon(page)).size(px(size)).text_color(faint).into_any_element();
         }
         let host = item.tab().and_then(|tab| typed_url::host(&tab.url));
         match host.and_then(|host| self.favicons.get(&host)) {
@@ -376,6 +376,13 @@ impl Browser {
             .child(self.render_downloads_button(cx))
             .child(div().flex_1().min_w_0().flex().flex_wrap().justify_center().gap(px(4.)).children(spaces))
             .child(add)
+    }
+}
+
+pub fn internal_icon(page: InternalPage) -> &'static str {
+    match page {
+        InternalPage::Settings(_) => "settings",
+        InternalPage::History => "history",
     }
 }
 

@@ -7,6 +7,7 @@ mod browser;
 mod chromium;
 mod downloads;
 mod favicons;
+mod history;
 mod keys;
 mod menu;
 mod page_view;
