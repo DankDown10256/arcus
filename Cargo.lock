@@ -230,7 +230,7 @@ checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
 name = "arcus"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "arcus-core",
  "cef",
@@ -244,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "arcus-core"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "chrono",
  "dirs",
@@ -6709,7 +6709,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "dirs",
 ]

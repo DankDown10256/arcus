@@ -25,8 +25,28 @@ It is an early version. Expect bugs, and don't make it your main browser yet.
 
 ## Install
 
-There are no ready-made packages yet, so this builds Arcus on your machine. You need Linux or Windows, and Rust 1.95
-or later.
+### Ready-made
+
+Both are on the [releases page](https://github.com/dankdown10256/arcus/releases).
+
+On Windows, open `Arcus-Setup.exe`. It isn't signed, so Windows shows a warning: choose "More info", then "Run
+anyway".
+
+On Linux, the archive needs a recent system: each release says which glibc. To install it for your user:
+
+```sh
+mkdir -p ~/.local/lib ~/.local/bin ~/.local/share/applications
+rm -rf ~/.local/lib/arcus
+tar -xf arcus-linux-x86_64.tar.xz -C ~/.local/lib
+ln -sf ~/.local/lib/arcus/arcus ~/.local/bin/arcus
+sed "s|^Exec=arcus|Exec=$HOME/.local/lib/arcus/arcus|" ~/.local/lib/arcus/arcus.desktop > ~/.local/share/applications/arcus.desktop
+```
+
+Quit Arcus and run the same commands to update. Your tabs and settings are elsewhere, so they stay.
+
+### From source
+
+This builds Arcus on your machine. You need Linux or Windows, and Rust 1.95 or later.
 
 ```sh
 git clone https://github.com/dankdown10256/arcus
@@ -50,9 +70,9 @@ download in `~/.local/share/cef`. Delete those folders yourself if you don't wan
 
 ### On Windows
 
-The commands are the same. You also need the Visual Studio Build Tools with "Desktop development with C++", CMake
-and Ninja, and Rust's `x86_64-pc-windows-msvc` toolchain. Run them from the "x64 Native Tools Command Prompt", so
-that the build finds the compiler.
+To build from source, the commands are the same. You also need the Visual Studio Build Tools with "Desktop
+development with C++", CMake and Ninja, and Rust's `x86_64-pc-windows-msvc` toolchain. Run them from the "x64 Native
+Tools Command Prompt", so that the build finds the compiler.
 
 | | |
 |---|---|
@@ -82,8 +102,19 @@ The first time, it also downloads Chromium for Windows, Microsoft's Windows SDK 
 [NSIS](https://nsis.sourceforge.io), which makes the installer. Those tools and the compiled shaders are kept in
 `~/.cache/arcus-win`, and the SDK's libraries in `~/.cache/cargo-xwin`.
 
-The installer isn't signed, so Windows shows a warning when it is opened: choose "More info", then "Run anyway".
-Arcus itself doesn't run in Wine, so try it on a real Windows.
+Arcus itself doesn't run in Wine, so try the installer on a real Windows.
+
+### Publish a release
+
+Change the version in `Cargo.toml`, commit and push, then:
+
+```sh
+bash build_release.sh
+```
+
+It builds the Linux archive and the Windows installer, asks before publishing, and puts both in a GitHub release
+with [gh](https://cli.github.com). Add `--draft` to check it on GitHub first. To make only the Linux archive, run
+`cargo xtask linux archive`.
 
 ## Run it without installing
 

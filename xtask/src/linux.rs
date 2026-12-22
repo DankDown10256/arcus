@@ -6,7 +6,7 @@ use std::{
     process::Command,
 };
 
-use crate::{Result, create_parent};
+use crate::{Result, build, copy_app, create_parent, remove_folder};
 
 pub const PROGRAM: &str = "arcus";
 pub const LIBRARY: &str = "libcef.so";
@@ -30,6 +30,37 @@ pub fn shrink(app: &Path) {
     if !stripped {
         eprintln!("couldn't strip {}, so it takes more room than it needs", library.display());
     }
+}
+
+/// Makes the archive for people who don't build Arcus. It holds one folder, `arcus`, that runs from anywhere.
+pub fn make_archive(root: &Path) -> Result {
+    let built = build(root)?;
+    let staging = root.join("target/archive");
+    let app = staging.join("arcus");
+    remove_folder(&staging)?;
+    copy_app(&built, &app)?;
+    shrink(&app);
+    fs::copy(built.join("CREDITS.html"), app.join("CREDITS.html"))?;
+    fs::copy(root.join("LICENSE"), app.join("LICENSE"))?;
+    fs::copy(root.join("data/arcus.desktop"), app.join("arcus.desktop"))?;
+
+    let archive = root.join(format!("target/arcus-linux-{}.tar.xz", env::consts::ARCH));
+    println!("Packing {}", archive.display());
+    let packed = Command::new("tar")
+        // On every core. The files belong to whoever unpacks them, not to this user's number.
+        .env("XZ_OPT", "-T0")
+        .args(["--create", "--xz", "--owner=0", "--group=0", "--numeric-owner", "--file"])
+        .arg(&archive)
+        .arg("--directory")
+        .arg(&staging)
+        .arg("arcus")
+        .status()?;
+    if !packed.success() {
+        return Err("tar couldn't make the archive".into());
+    }
+    remove_folder(&staging)?;
+    println!("The archive is ready: {}", archive.display());
+    Ok(())
 }
 
 /// What makes the installed program easy to start.

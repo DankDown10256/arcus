@@ -1,5 +1,5 @@
 //! `cargo xtask install` builds Arcus and installs it for this user. `cargo xtask uninstall` takes it away.
-//! `cargo xtask windows installer` makes the installer for Windows, from Linux.
+//! `cargo xtask linux archive` and `cargo xtask windows installer` make the files of a release, from Linux.
 
 use std::{
     env,
@@ -25,6 +25,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const USAGE: &str = "\
 cargo xtask install             Build Arcus, downloading Chromium if needed, and install it for this user
 cargo xtask uninstall           Remove it. Tabs and settings stay
+cargo xtask linux archive       On Linux, make target/arcus-linux-<arch>.tar.xz, which runs without installing
 cargo xtask windows installer   From Linux, make target/Arcus-Setup.exe, which installs Arcus on Windows";
 
 fn main() -> ExitCode {
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
     let done = match args[..] {
         ["install"] => install(),
         ["uninstall"] => uninstall(),
+        ["linux", "archive"] => linux_archive(),
         ["windows", "installer"] => windows_installer(),
         _ => {
             eprintln!("{USAGE}");
@@ -51,6 +53,16 @@ fn main() -> ExitCode {
 /// Chromium starts its helpers from these files, so they can't change under it.
 fn check_not_running(app: &Path) -> Result {
     if system::is_running(app)? { Err("Arcus is running. Quit it first.".into()) } else { Ok(()) }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_archive() -> Result {
+    system::make_archive(workspace()?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_archive() -> Result {
+    Err("the Linux archive is made from Linux".into())
 }
 
 #[cfg(target_os = "linux")]
