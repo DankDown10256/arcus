@@ -9,6 +9,7 @@ use std::{
     process::{Command, ExitCode},
 };
 
+mod chromium;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod system;
@@ -25,6 +26,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const USAGE: &str = "\
 cargo xtask install             Build Arcus, downloading Chromium if needed, and install it for this user
 cargo xtask uninstall           Remove it. Tabs and settings stay
+cargo xtask chromium            Only download Chromium, for cargo run
 cargo xtask linux archive       On Linux, make target/arcus-linux-<arch>.tar.xz, which runs without installing
 cargo xtask windows installer   From Linux, make target/Arcus-Setup.exe, which installs Arcus on Windows";
 
@@ -34,6 +36,7 @@ fn main() -> ExitCode {
     let done = match args[..] {
         ["install"] => install(),
         ["uninstall"] => uninstall(),
+        ["chromium"] => chromium::prepare(chromium::native_target()).map(|folder| println!("Chromium is ready. Use CEF_PATH={}", folder.display())),
         ["linux", "archive"] => linux_archive(),
         ["windows", "installer"] => windows_installer(),
         _ => {
@@ -115,19 +118,20 @@ fn build(root: &Path) -> Result<PathBuf> {
     let target = root.join("target");
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo.current_dir(root).args(["build", "--release", "--package", "arcus", "--target-dir"]).arg(&target);
-    keep_chromium(&mut cargo)?;
+    use_chromium(&mut cargo, chromium::native_target())?;
     if !cargo.status()?.success() {
         return Err("the build failed".into());
     }
     Ok(target.join("release"))
 }
 
-/// Has the build keep Chromium outside `target`, so that cleaning it doesn't mean downloading Chromium again.
-fn keep_chromium(cargo: &mut Command) -> Result {
-    if env::var_os("CEF_PATH").is_none() {
-        let chromium = dirs::data_local_dir().ok_or("can't tell where the data folder is")?.join("cef");
-        println!("Chromium is kept in {}. The first time, it has to be downloaded.", chromium.display());
-        cargo.env("CEF_PATH", chromium);
+/// Has the build take the Chromium that plays H.264, unless another one is asked for.
+fn use_chromium(cargo: &mut Command, target: &str) -> Result {
+    match env::var_os("CEF_PATH") {
+        Some(path) => println!("Using the Chromium of CEF_PATH: {}", path.display()),
+        None => {
+            cargo.env("CEF_PATH", chromium::prepare(target)?);
+        }
     }
     Ok(())
 }

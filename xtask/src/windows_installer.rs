@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use crate::{Result, keep_chromium, remove_folder};
+use crate::{Result, remove_folder, use_chromium};
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 
@@ -104,7 +104,7 @@ fn build(root: &Path, shaders: &Path) -> Result<PathBuf> {
     cargo.args(["xwin", "build", "--release", "--package", "arcus", "--target", TARGET, "--target-dir"]).arg(&target);
     // With Microsoft's C runtime inside, since a new Windows doesn't come with it.
     cargo.env("RUSTFLAGS", "-C target-feature=+crt-static").env("GPUI_SHADERS_DIR", shaders);
-    keep_chromium(&mut cargo)?;
+    use_chromium(&mut cargo, TARGET)?;
     if !cargo.status()?.success() {
         return Err("the Windows build failed".into());
     }

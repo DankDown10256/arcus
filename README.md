@@ -56,7 +56,10 @@ cd arcus
 cargo xtask install
 ```
 
-The first time, it downloads Chromium, which is several hundred megabytes, and keeps it in `~/.local/share/cef`.
+The first time, it downloads Chromium, which is over a hundred megabytes, and keeps it in `~/.local/share/cef-codecs`.
+It is [Devolutions' build of CEF](https://github.com/Devolutions/cef-distro), because the official ones can't play
+H.264 video or AAC sound. Those formats are covered by patents in some countries.
+
 Arcus goes in `~/.local/lib/arcus`, with an entry in your applications menu and an `arcus` command in
 `~/.local/bin`. It doesn't need root.
 
@@ -68,7 +71,7 @@ cargo xtask install
 ```
 
 To remove it, run `cargo xtask uninstall`. Your tabs and settings stay in `~/.local/share/arcus`, and the Chromium
-download in `~/.local/share/cef`. Delete those folders yourself if you don't want them anymore.
+download in `~/.local/share/cef-codecs`. Delete those folders yourself if you don't want them anymore.
 
 ### On Windows
 
@@ -79,7 +82,7 @@ Tools Command Prompt", so that the build finds the compiler.
 | | |
 |---|---|
 | Arcus | `%LOCALAPPDATA%\Programs\Arcus`, with a shortcut in the Start menu |
-| Chromium download | `%LOCALAPPDATA%\cef` |
+| Chromium download | `%LOCALAPPDATA%\cef-codecs` |
 | Your tabs and settings | `%APPDATA%\arcus` |
 | Log | `%LOCALAPPDATA%\arcus` |
 
@@ -121,15 +124,17 @@ with [gh](https://cli.github.com). Add `--draft` to check it on GitHub first. To
 ## Run it without installing
 
 ```sh
-CEF_PATH=~/.local/share/cef cargo run -p arcus
+cargo xtask chromium
+CEF_PATH=~/.local/share/cef-codecs cargo run -p arcus
 ```
 
-`CEF_PATH` is where Chromium is kept, so `cargo clean` doesn't make you download it again.
+The first command downloads Chromium if it isn't there yet. `CEF_PATH` is where it is kept, so `cargo clean` doesn't
+make you download it again. Without it, you get CEF's official build, where many videos don't play.
 
 To try things without touching your own tabs, use another data folder:
 
 ```sh
-ARCUS_DATA_DIR=/tmp/arcus CEF_PATH=~/.local/share/cef cargo run -p arcus
+ARCUS_DATA_DIR=/tmp/arcus CEF_PATH=~/.local/share/cef-codecs cargo run -p arcus
 ```
 
 ## Shortcuts
