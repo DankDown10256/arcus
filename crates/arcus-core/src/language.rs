@@ -1,0 +1,348 @@
+//! The interface's language. The texts are written in English in the code, and `t` gives the one to show.
+
+use std::{
+    env,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "String")]
+pub enum Language {
+    /// The system's, or English when Arcus doesn't speak it.
+    #[default]
+    System,
+    English,
+    French,
+}
+
+impl From<String> for Language {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "en" => Self::English,
+            "fr" => Self::French,
+            _ => Self::System,
+        }
+    }
+}
+
+impl Language {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::English => "en",
+            Self::French => "fr",
+        }
+    }
+
+    /// The language as Chromium and websites are told it: "fr-FR". `system` is a locale such as "fr_FR.UTF-8".
+    pub fn tag(self, system: &str) -> String {
+        let system = tag_of(system);
+        match self {
+            Self::System => system,
+            // A French speaker in Canada keeps their own French.
+            Self::French if system == "fr" || system.starts_with("fr-") => system,
+            Self::French => "fr-FR".to_owned(),
+            Self::English if system == "en" || system.starts_with("en-") => system,
+            Self::English => "en-US".to_owned(),
+        }
+    }
+}
+
+fn tag_of(locale: &str) -> String {
+    let name = locale.split(['.', '@']).next().unwrap_or_default().trim();
+    match name {
+        "" | "C" | "POSIX" => "en-US".to_owned(),
+        name => name.replace('_', "-"),
+    }
+}
+
+/// The locale programs should speak, by the usual variables.
+pub fn system_locale() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(|name| env::var(name).ok().filter(|value| !value.is_empty())).unwrap_or_default()
+}
+
+/// What websites are asked for, best first. English comes last: more sites have it than any other.
+pub fn accepted(tag: &str) -> String {
+    let mut list = vec![tag];
+    let base = tag.split('-').next().unwrap_or(tag);
+    for next in [base, "en-US", "en"] {
+        // Someone who reads British English isn't asking for the American one.
+        if !list.contains(&next) && !(next == "en-US" && base == "en") {
+            list.push(next);
+        }
+    }
+    list.join(",")
+}
+
+static FRENCH: AtomicBool = AtomicBool::new(false);
+
+/// Every `t` from now on is in this language.
+pub fn speak(tag: &str) {
+    FRENCH.store(tag == "fr" || tag.starts_with("fr-"), Ordering::Relaxed);
+}
+
+/// The text in the interface's language. One without a translation stays in English.
+pub fn t(text: &'static str) -> &'static str {
+    if FRENCH.load(Ordering::Relaxed) { french(text).unwrap_or(text) } else { text }
+}
+
+/// `t` for a text with a gap in it, written `{}`.
+pub fn t_with(text: &'static str, value: &str) -> String {
+    t(text).replacen("{}", value, 1)
+}
+
+fn french(text: &str) -> Option<&'static str> {
+    Some(match text {
+        // Commands
+        "New Tab" => "Nouvel onglet",
+        "Open Command Bar" => "Ouvrir la barre de commandes",
+        "Close Tab" => "Fermer l'onglet",
+        "Restore Last Closed Tab" => "Rouvrir le dernier onglet fermé",
+        "Copy URL" => "Copier l'URL",
+        "Find in Page" => "Rechercher dans la page",
+        "Find Next" => "Résultat suivant",
+        "Find Previous" => "Résultat précédent",
+        "Show or Hide Sidebar" => "Afficher ou masquer la barre latérale",
+        "Show Sidebar Only on Hover" => "Afficher la barre latérale au survol",
+        "Refresh the Page" => "Actualiser la page",
+        "Force Refresh the Page" => "Actualiser la page sans le cache",
+        "Stop Loading" => "Arrêter le chargement",
+        "Go Back" => "Page précédente",
+        "Go Forward" => "Page suivante",
+        "Zoom In" => "Zoom avant",
+        "Zoom Out" => "Zoom arrière",
+        "Zoom to Actual Size" => "Taille réelle",
+        "Developer Tools" => "Outils de développement",
+        "Full Screen" => "Plein écran",
+        "Pin/Unpin Tab" => "Épingler ou détacher l'onglet",
+        "Add to Favorites" => "Ajouter aux favoris",
+        "Rename Tab" => "Renommer l'onglet",
+        "Duplicate Tab" => "Dupliquer l'onglet",
+        "Reset Pinned Tab" => "Réinitialiser l'onglet épinglé",
+        "Mute/Unmute Tab" => "Couper ou remettre le son de l'onglet",
+        "Next Tab" => "Onglet suivant",
+        "Previous Tab" => "Onglet précédent",
+        "Last Used Tab" => "Dernier onglet utilisé",
+        "Clear Today" => "Vider Aujourd'hui",
+        "New Folder" => "Nouveau dossier",
+        "New Space" => "Nouvel espace",
+        "Rename Space" => "Renommer l'espace",
+        "Next Space Theme" => "Thème d'espace suivant",
+        "Delete Space" => "Supprimer l'espace",
+        "Next Space" => "Espace suivant",
+        "Previous Space" => "Espace précédent",
+        "Use GNOME Keyring" => "Utiliser GNOME Keyring",
+        "Settings" => "Réglages",
+        "Quit" => "Quitter",
+
+        // The command bar
+        "Search or Enter URL…" => "Rechercher ou saisir une URL…",
+        "Name" => "Nom",
+        "New folder's name" => "Nom du nouveau dossier",
+        "New space's name" => "Nom du nouvel espace",
+        "Space's name" => "Nom de l'espace",
+        "Open address" => "Ouvrir l'adresse",
+        "Search {}" => "Rechercher avec {}",
+        "Command" => "Commande",
+        "Switch to tab" => "Aller à l'onglet",
+
+        // The find bar
+        "Find in page" => "Rechercher dans la page",
+        "No match" => "Aucun résultat",
+        "1 match" => "1 résultat",
+        "{} matches" => "{} résultats",
+        "Close" => "Fermer",
+
+        // The sidebar and its menus
+        "Hide Sidebar" => "Masquer la barre latérale",
+        "Keep Sidebar Open" => "Garder la barre latérale ouverte",
+        "Minimize" => "Réduire",
+        "Maximize" => "Agrandir",
+        "Clear" => "Vider",
+        "Archive the tabs you aren't using" => "Archiver les onglets non utilisés",
+        "Ctrl+T opens a tab" => "Ctrl+T ouvre un onglet",
+        "Rename…" => "Renommer…",
+        "Delete Folder" => "Supprimer le dossier",
+        "Unpin Tab" => "Détacher l'onglet",
+        "Pin Tab" => "Épingler l'onglet",
+        "Remove from Favorites" => "Retirer des favoris",
+        "Move to {}" => "Déplacer vers {}",
+        "Unmute Tab" => "Remettre le son",
+        "Mute Tab" => "Couper le son",
+        "Open Link in New Tab" => "Ouvrir le lien dans un nouvel onglet",
+        "Copy Link" => "Copier le lien",
+        "Cut" => "Couper",
+        "Copy" => "Copier",
+        "Paste" => "Coller",
+
+        // Messages
+        "Your tabs couldn't be saved. Is the disk full?" => "Impossible d'enregistrer vos onglets. Le disque est-il plein ?",
+        "Downloading {}" => "Téléchargement de {}",
+        "{} is in your downloads" => "{} est dans vos téléchargements",
+        "{} didn't download" => "Échec du téléchargement de {}",
+        "The page didn't load ({})" => "La page n'a pas pu se charger ({})",
+        "The page crashed. Refresh to load it again." => "La page a planté. Actualisez pour la recharger.",
+        "No tab is open. Ctrl+Q quits." => "Aucun onglet ouvert. Ctrl+Q pour quitter.",
+        "No closed tab to restore" => "Aucun onglet fermé à rouvrir",
+        "Copied the URL" => "URL copiée",
+        "Copied the link" => "Lien copié",
+        "The sidebar comes out at the left edge" => "La barre latérale apparaît au bord gauche",
+        "This is your only space" => "C'est votre seul espace",
+        "Restart Arcus for the change to apply" => "Redémarrez Arcus pour appliquer le changement",
+
+        "This page" => "Cette page",
+        "The file" => "Le fichier",
+        "Split View" => "Vue partagée",
+        "Untitled" => "Sans titre",
+
+        // Questions
+        "Cancel" => "Annuler",
+        "Open" => "Ouvrir",
+        "Delete" => "Supprimer",
+        "Open this {} link in another app?" => "Ouvrir ce lien {} dans une autre application ?",
+        "Delete {}?" => "Supprimer {} ?",
+        "Its tabs go to the archive. Its folders are removed." => "Ses onglets vont dans l'archive. Ses dossiers sont supprimés.",
+        "Stop asking for GNOME Keyring?" => "Ne plus demander GNOME Keyring ?",
+        "Chromium will choose where its key goes, from the next start. If it chooses another place, sites will ask you to sign in again." => {
+            "Chromium choisira où ranger sa clé, dès le prochain démarrage. S'il choisit un autre endroit, les sites vous demanderont de vous reconnecter."
+        }
+        "Stop Asking" => "Ne plus demander",
+        "Use GNOME Keyring?" => "Utiliser GNOME Keyring ?",
+        "It keeps the key that encrypts your cookies, from the next start. If the keyring is locked, it will ask for its password when Arcus starts." => {
+            "Il garde la clé qui chiffre vos cookies, dès le prochain démarrage. S'il est verrouillé, il demandera son mot de passe au lancement d'Arcus."
+        }
+        "Use Keyring" => "Utiliser",
+        "{} wants to {what}" => "{} veut {what}",
+        "Allow" => "Autoriser",
+        "Block" => "Bloquer",
+        "use your camera and microphone" => "utiliser votre caméra et votre micro",
+        "use your camera" => "utiliser votre caméra",
+        "use your microphone" => "utiliser votre micro",
+        "record your screen" => "enregistrer votre écran",
+        "know your location" => "connaître votre position",
+        "send you notifications" => "vous envoyer des notifications",
+        "read your clipboard" => "lire votre presse-papiers",
+        "download several files" => "télécharger plusieurs fichiers",
+        "change files on your computer" => "modifier des fichiers sur votre ordinateur",
+        "reach devices on your network" => "accéder aux appareils de votre réseau",
+        "reach other apps on this computer" => "accéder à d'autres applications de cet ordinateur",
+        "{} says" => "Message de {}",
+        "OK" => "OK",
+        "Leave this page?" => "Quitter cette page ?",
+        "What you changed on it may not be saved." => "Vos modifications risquent d'être perdues.",
+        "Leave" => "Quitter",
+        "Stay" => "Rester",
+        "Clear your history?" => "Effacer votre historique ?",
+        "The command bar will no longer suggest the pages you visited. Open tabs stay." => {
+            "La barre de commandes ne proposera plus les pages visitées. Les onglets ouverts restent."
+        }
+
+        // Settings
+        "General" => "Général",
+        "Appearance" => "Apparence",
+        "Spaces" => "Espaces",
+        "Privacy" => "Confidentialité",
+        "Shortcuts" => "Raccourcis",
+        "About" => "À propos",
+        "Language" => "Langue",
+        "Changes at once here. Websites and Chromium's own messages follow after a restart." => {
+            "S'applique tout de suite ici. Les sites et les messages de Chromium suivent après un redémarrage."
+        }
+        "System" => "Système",
+        "Search engine" => "Moteur de recherche",
+        "Used when what you type isn't an address." => "Utilisé quand le texte saisi n'est pas une adresse.",
+        "New tabs" => "Nouveaux onglets",
+        "Where they go in Today." => "Leur place dans Aujourd'hui.",
+        "Top" => "En haut",
+        "Bottom" => "En bas",
+        "Open links next to their page" => "Ouvrir les liens à côté de leur page",
+        "Off, they go where new tabs go." => "Sinon, ils vont avec les nouveaux onglets.",
+        "Archive unused tabs" => "Archiver les onglets inutilisés",
+        "Only in Today. Pinned tabs and favorites stay." => "Seulement dans Aujourd'hui. Les onglets épinglés et les favoris restent.",
+        "12 hours" => "12 heures",
+        "24 hours" => "24 heures",
+        "7 days" => "7 jours",
+        "30 days" => "30 jours",
+        "90 days" => "90 jours",
+        "180 days" => "180 jours",
+        "Never" => "Jamais",
+        "Theme" => "Thème",
+        "For Arcus and for the websites that have both." => "Pour Arcus et pour les sites qui proposent les deux.",
+        "Light" => "Clair",
+        "Dark" => "Sombre",
+        "Colors of {}" => "Couleurs de {}",
+        "Every space has its own." => "Chaque espace a les siennes.",
+        "Sidebar" => "Barre latérale",
+        "On hover, it comes out at the left edge of the window." => "Au survol, elle apparaît au bord gauche de la fenêtre.",
+        "Always Shown" => "Toujours visible",
+        "On Hover" => "Au survol",
+        "Hidden" => "Masquée",
+        "Choose a space to change it. The arrows change the order." => "Choisissez un espace pour le modifier. Les flèches changent l'ordre.",
+        "Move Up" => "Monter",
+        "Move Down" => "Descendre",
+        "Icon" => "Icône",
+        "Pick one, or type any emoji." => "Choisissez-en une, ou saisissez un emoji.",
+        "Emoji" => "Emoji",
+        "Colors" => "Couleurs",
+        "Browsing history" => "Historique de navigation",
+        "No page is kept." => "Aucune page enregistrée.",
+        "1 page, kept on this computer." => "1 page, gardée sur cet ordinateur.",
+        "{} pages, kept on this computer." => "{} pages, gardées sur cet ordinateur.",
+        "Clear History…" => "Effacer l'historique…",
+        "Keeps the key that encrypts your cookies. Applies after a restart." => "Garde la clé qui chiffre vos cookies. S'applique après un redémarrage.",
+        "Go to a tab" => "Aller à un onglet",
+        "Go to a space" => "Aller à un espace",
+        "A browser with its tabs in a sidebar, for Linux." => "Un navigateur avec ses onglets dans une barre latérale, pour Linux.",
+        "Version" => "Version",
+        "Your data" => "Vos données",
+        "License" => "Licence",
+        "Copy Details" => "Copier les détails",
+        "Copied the details" => "Détails copiés",
+        "Source Code" => "Code source",
+        "Report a Bug" => "Signaler un bug",
+        "A port of Cra by Victor Kildahl and its contributors." => "Un portage de Cra, de Victor Kildahl et ses contributeurs.",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{actions, internal::SettingsPage};
+
+    #[test]
+    fn commands_and_pages_are_translated() {
+        for name in actions::ALL.iter().map(|info| info.name).chain(SettingsPage::ALL.map(SettingsPage::title)) {
+            assert!(french(name).is_some(), "{name} has no French");
+        }
+    }
+
+    #[test]
+    fn gaps_survive_the_translation() {
+        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Colors of {}", "{} pages, kept on this computer."] {
+            let french = french(text).unwrap();
+            assert_eq!(french.matches("{}").count(), 1, "{text}");
+            assert_eq!(french.contains("{what}"), text.contains("{what}"), "{text}");
+        }
+    }
+
+    #[test]
+    fn tags() {
+        assert_eq!(Language::System.tag("fr_FR.UTF-8"), "fr-FR");
+        assert_eq!(Language::System.tag("C.UTF-8"), "en-US");
+        assert_eq!(Language::System.tag(""), "en-US");
+        assert_eq!(Language::French.tag("fr_CA.UTF-8"), "fr-CA");
+        assert_eq!(Language::French.tag("en_US.UTF-8"), "fr-FR");
+        assert_eq!(Language::English.tag("fr_FR.UTF-8"), "en-US");
+    }
+
+    #[test]
+    fn websites_get_the_language_then_english() {
+        assert_eq!(accepted("fr-FR"), "fr-FR,fr,en-US,en");
+        assert_eq!(accepted("en-US"), "en-US,en");
+        assert_eq!(accepted("en-GB"), "en-GB,en");
+        assert_eq!(accepted("de"), "de,en-US,en");
+    }
+}

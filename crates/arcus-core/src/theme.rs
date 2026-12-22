@@ -115,7 +115,24 @@ pub struct Paint {
     pub dark: bool,
 }
 
+impl Paint {
+    /// The same hues, dark or light enough for the other ink.
+    fn turned(self, dark: bool) -> Paint {
+        let ground = if dark { Rgb::BLACK } else { Rgb::WHITE };
+        Paint { start: self.start.mix(ground, 0.8), end: self.end.mix(ground, 0.8), dark }
+    }
+}
+
 impl SpaceTheme {
+    /// `paint` for a browser that is told to be dark or light. A theme made for the other one is turned.
+    pub fn paint_as(&self, forced: Option<bool>, system_dark: bool) -> Paint {
+        let paint = self.paint(forced.unwrap_or(system_dark));
+        match forced {
+            Some(dark) if dark != paint.dark => paint.turned(dark),
+            _ => paint,
+        }
+    }
+
     pub fn new(colors: &[&str], intensity: f64, noise: f64, appearance: &str) -> Self {
         SpaceTheme {
             colors: colors.iter().map(|&color| color.to_owned()).collect(),
@@ -219,6 +236,19 @@ mod tests {
         let dark = theme.paint(true);
         assert!(dark.dark);
         assert!(dark.start.luminance() < 0.2);
+    }
+
+    #[test]
+    fn a_forced_appearance_turns_every_theme() {
+        for theme in SpaceTheme::presets().into_iter().chain([SpaceTheme::first_space()]) {
+            for system_dark in [false, true] {
+                let dark = theme.paint_as(Some(true), system_dark);
+                assert!(dark.dark && dark.start.luminance() < 0.4 && dark.end.luminance() < 0.4, "{:?}", theme.colors);
+                let light = theme.paint_as(Some(false), system_dark);
+                assert!(!light.dark && light.start.luminance() > 0.6 && light.end.luminance() > 0.6, "{:?}", theme.colors);
+                assert_eq!(theme.paint_as(None, system_dark), theme.paint(system_dark));
+            }
+        }
     }
 
     #[test]

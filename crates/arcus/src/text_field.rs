@@ -101,6 +101,18 @@ impl TextField {
         cx.notify();
     }
 
+    /// `start` for a field that is always there: nothing is selected, and the caret is at the end.
+    pub fn fill(&mut self, text: &str, placeholder: &'static str, window: &Window, cx: &mut Context<Self>) {
+        self.start(text, placeholder, window, cx);
+        self.selection = self.text.len()..self.text.len();
+        self.reversed = false;
+    }
+
+    /// An input method isn't done with the text yet.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     /// The caret stays at the start, so a long address shows its host.
     fn select_everything(&mut self) {
         self.selection = 0..self.text.len();

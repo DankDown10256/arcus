@@ -6,6 +6,7 @@ mod favicons;
 mod keys;
 mod menu;
 mod page_view;
+mod settings;
 mod sidebar;
 mod style;
 mod text_field;
@@ -14,6 +15,7 @@ use std::process::ExitCode;
 
 use arcus_core::{
     actions,
+    language::{self, Language},
     paths::Paths,
     session::{SIDEBAR_MIN_WIDTH, Session},
     typed_url,
@@ -34,8 +36,16 @@ fn main() -> ExitCode {
         eprintln!("can't tell where to keep Arcus's files: is HOME set?");
         return ExitCode::FAILURE;
     };
+    let wanted = Saved::wanted_language(&paths);
+    let language = wanted.tag(&language::system_locale());
+    language::speak(&language);
+    if wanted != Language::System {
+        // On Linux this is where Chromium looks for its own language, whatever its settings say.
+        // SAFETY: nothing has started a thread yet, so nobody reads the environment meanwhile.
+        unsafe { std::env::set_var("LANGUAGE", language.replace('-', "_")) };
+    }
     // This also makes sure that no other Arcus writes the files read next.
-    let (engine, events) = match Engine::start(&paths, Saved::wants_gnome_keyring(&paths)) {
+    let (engine, events) = match Engine::start(&paths, Saved::wants_gnome_keyring(&paths), &language::accepted(&language)) {
         Start::Ready(engine, events) => (engine, events),
         Start::AlreadyRunning => return ExitCode::SUCCESS,
         Start::Failed => {

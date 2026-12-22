@@ -7,6 +7,7 @@ use crate::{
     Id, Timestamp,
     archive::{self, ArchivedItem, reason},
     close_successor::{self, PinnedClose, ShownTabs},
+    language::t,
     model::{ContainerKind, Extra, SidebarDocument, SidebarItem, Space},
     session::Session,
     settings::Settings,
@@ -757,7 +758,7 @@ impl Store {
 
     pub fn add_space(&mut self, title: &str, now: Timestamp) -> Id {
         let presets = SpaceTheme::presets();
-        let title = if title.trim().is_empty() { "New Space" } else { title };
+        let title = if title.trim().is_empty() { t("New Space") } else { title };
         let space = Space::new(title, "", presets[self.spaces.len() % presets.len()].clone(), now);
         let id = space.id;
         self.insert_space(space, now);
@@ -765,30 +766,56 @@ impl Store {
         id
     }
 
-    fn update_focused_space(&mut self, change: impl FnOnce(&mut Space)) {
-        let id = self.focused_space().id;
+    fn update_space(&mut self, id: Id, change: impl FnOnce(&mut Space)) {
         if let Some(space) = self.spaces.iter_mut().find(|space| space.id == id) {
             change(space);
             self.dirty.sidebar = true;
         }
     }
 
-    pub fn rename_focused_space(&mut self, title: &str) {
+    /// A space always has a name: an empty one changes nothing.
+    pub fn rename_space(&mut self, id: Id, title: &str) {
         if !title.trim().is_empty() {
-            self.update_focused_space(|space| space.title = Space::limited_title(title));
+            self.update_space(id, |space| space.title = Space::limited_title(title));
+        }
+    }
+
+    pub fn set_space_emoji(&mut self, id: Id, emoji: &str) {
+        self.update_space(id, |space| {
+            space.emoji = emoji.to_owned();
+            // The Mac's other icons, which would win over the emoji there.
+            for icon in ["symbol", "iconImage", "iconImageTinted"] {
+                space.extra.remove(icon);
+            }
+        });
+    }
+
+    pub fn set_space_theme(&mut self, id: Id, theme: SpaceTheme) {
+        self.update_space(id, |space| space.theme = theme);
+    }
+
+    /// One place up or down. The ends stay where they are.
+    pub fn move_space(&mut self, id: Id, down: bool) {
+        let Some(at) = self.spaces.iter().position(|space| space.id == id) else { return };
+        let to = if down { at + 1 } else { at.wrapping_sub(1) };
+        if to < self.spaces.len() {
+            self.spaces.swap(at, to);
+            self.dirty.sidebar = true;
         }
     }
 
     pub fn next_theme(&mut self) {
-        self.update_focused_space(|space| space.theme = space.theme.next_preset());
+        self.update_space(self.focused_space().id, |space| space.theme = space.theme.next_preset());
     }
 
-    /// Deletes the space in front and archives its tabs. The last space stays. Returns the tabs that went.
-    pub fn delete_focused_space(&mut self, now: Timestamp) -> Vec<Id> {
-        if self.spaces.len() < 2 {
-            return Vec::new();
-        }
-        let space = self.focused_space().clone();
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    /// Deletes a space and archives its tabs. The last space stays. Returns the tabs that went.
+    pub fn delete_space(&mut self, id: Id, now: Timestamp) -> Vec<Id> {
+        let Some(space) = self.space(id).filter(|_| self.spaces.len() > 1).cloned() else { return Vec::new() };
+        let was_in_front = self.focused_space().id == id;
         // Another space or a profile can share this list of favorites. It stays then.
         let is_shared = match self.item(space.favorites_container_id).and_then(SidebarItem::container) {
             Some(ContainerKind::Favorites { space_id }) => space_id != space.id,
@@ -808,7 +835,9 @@ impl Store {
         let at = self.spaces.iter().position(|other| other.id == space.id).unwrap_or(0);
         self.spaces.remove(at);
         self.session.selected_tabs.remove(&space.id);
-        self.session.focused_space = Some(self.spaces[at.min(self.spaces.len() - 1)].id);
+        if was_in_front {
+            self.session.focused_space = Some(self.spaces[at.min(self.spaces.len() - 1)].id);
+        }
         self.dirty.sidebar = true;
         self.dirty.session = true;
         gone
@@ -1050,11 +1079,44 @@ mod tests {
         store.step_space(true);
         assert_eq!((store.focused_space().id, store.selected()), (first, None));
         store.focus_space(second);
-        assert_eq!(store.delete_focused_space(now()), [a]);
-        assert_eq!(store.spaces().len(), 1);
-        assert!(store.delete_focused_space(now()).is_empty(), "the last space stays");
+        assert_eq!(store.delete_space(second, now()), [a]);
+        assert_eq!((store.spaces().len(), store.focused_space().id), (1, first));
+        assert!(store.delete_space(first, now()).is_empty(), "the last space stays");
         store.reopen_last(now());
         assert_eq!(today(&store), [a], "a tab from a deleted space comes back in this one");
+    }
+
+    #[test]
+    fn a_space_that_isnt_in_front_is_edited_in_place() {
+        let mut store = store();
+        let first = store.focused_space().id;
+        let second = store.add_space("Work", now());
+        store.rename_space(first, "  Home ");
+        store.rename_space(first, " ");
+        store.set_space_emoji(first, "🏠");
+        let space = store.space(first).unwrap();
+        assert_eq!((space.title.as_str(), space.emoji.as_str()), ("Home", "🏠"));
+
+        let order = |store: &Store| store.spaces().iter().map(|space| space.id).collect::<Vec<_>>();
+        store.move_space(first, false);
+        assert_eq!(order(&store), [first, second], "the first can't go up");
+        store.move_space(first, true);
+        assert_eq!(order(&store), [second, first]);
+        store.move_space(first, true);
+        assert_eq!(order(&store), [second, first], "nor the last down");
+
+        store.delete_space(first, now());
+        assert_eq!(store.focused_space().id, second);
+    }
+
+    #[test]
+    fn an_emoji_takes_the_place_of_the_macs_symbol() {
+        let mut document = SidebarDocument::fresh(now());
+        document.spaces[0].extra.insert("symbol".to_owned(), "star.fill".into());
+        let id = document.spaces[0].id;
+        let mut store = Store::new(document, Vec::new(), Session::default(), Settings::default(), now());
+        store.set_space_emoji(id, "⭐");
+        assert!(!store.space(id).unwrap().extra.contains_key("symbol"));
     }
 
     #[test]

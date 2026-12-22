@@ -15,7 +15,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcus_core::{Id, downloads, paths::Paths, typed_url};
+use arcus_core::{
+    Id, downloads,
+    language::{t, t_with},
+    paths::Paths,
+    typed_url,
+};
 use cef::*;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{CursorStyle, Keystroke, RenderImage};
@@ -125,6 +130,10 @@ pub fn ran_as_helper() -> Option<i32> {
     (code >= 0).then_some(code)
 }
 
+pub fn version() -> String {
+    format!("{}.{}.{}.{}", sys::CHROME_VERSION_MAJOR, sys::CHROME_VERSION_MINOR, sys::CHROME_VERSION_BUILD, sys::CHROME_VERSION_PATCH)
+}
+
 /// Waits for the pages to end, then stops Chromium. It has to run on the thread that started it.
 pub fn shut_down() {
     let limit = Instant::now() + Duration::from_secs(5);
@@ -142,12 +151,14 @@ pub struct Engine {
     events: UnboundedSender<Event>,
     profiles: PathBuf,
     contexts: RefCell<HashMap<Id, RequestContext>>,
+    accepted_languages: String,
 }
 
 impl Engine {
     /// With `gnome_keyring`, the key that encrypts cookies is in GNOME Keyring, which asks for its password if it
-    /// is locked. Chromium only looks for the key as it starts.
-    pub fn start(paths: &Paths, gnome_keyring: bool) -> Start {
+    /// is locked. Chromium only looks for the key as it starts. `accepted_languages` is what websites are asked for,
+    /// best first, with commas.
+    pub fn start(paths: &Paths, gnome_keyring: bool, accepted_languages: &str) -> Start {
         let profiles = paths.data.join("Chromium");
         for folder in [&profiles, &paths.cache] {
             if let Err(error) = std::fs::create_dir_all(folder) {
@@ -168,6 +179,7 @@ impl Engine {
             log_file: path_text(&paths.cache.join("chromium.log")),
             log_severity: LogSeverity::WARNING,
             background_color: WHITE,
+            accept_language_list: CefString::from(accepted_languages),
             ..Default::default()
         };
         let arguments = args::Args::new();
@@ -180,7 +192,8 @@ impl Engine {
             eprintln!("Chromium didn't start in time");
             return Start::Failed;
         }
-        Start::Ready(Engine { events, profiles, contexts: RefCell::default() }, received)
+        let accepted_languages = accepted_languages.to_owned();
+        Start::Ready(Engine { events, profiles, contexts: RefCell::default(), accepted_languages }, received)
     }
 
     /// A page in a profile, with its own cookies and storage. None is the Default profile.
@@ -213,6 +226,7 @@ impl Engine {
         let settings = RequestContextSettings {
             cache_path: path_text(&self.profiles.join(format!("Profile {profile}"))),
             persist_session_cookies: 1,
+            accept_language_list: CefString::from(self.accepted_languages.as_str()),
             ..Default::default()
         };
         let context = request_context_create_context(Some(&settings), None)?;
@@ -262,6 +276,8 @@ struct PageState {
     hidden: bool,
     focused: bool,
     zoom: f64,
+    /// What `prefers-color-scheme` says. None is the system's.
+    dark: Option<bool>,
     closed: bool,
 }
 
@@ -307,7 +323,7 @@ impl Shared {
     }
 
     fn origin(&self) -> String {
-        typed_url::host(&lock(&self.state).url).unwrap_or_else(|| "This page".to_owned())
+        typed_url::host(&lock(&self.state).url).unwrap_or_else(|| t("This page").to_owned())
     }
 }
 
@@ -326,6 +342,7 @@ impl Page {
                 hidden: false,
                 focused: false,
                 zoom: 1.0,
+                dark: None,
                 closed: false,
             }),
             area: Mutex::new(Area { width: 1024.0, height: 768.0, scale: 1.0 }),
@@ -394,6 +411,16 @@ impl Page {
         lock(&self.0.state).muted = muted;
         if let Some(host) = self.0.host() {
             host.set_audio_muted(muted.into());
+        }
+    }
+
+    /// Whether the page is told that the person likes dark or light. None leaves it to the system.
+    pub fn set_dark(&self, dark: Option<bool>) {
+        if std::mem::replace(&mut lock(&self.0.state).dark, dark) == dark {
+            return;
+        }
+        if let Some(host) = self.0.host() {
+            prefer_dark(&host, dark);
         }
     }
 
@@ -540,6 +567,21 @@ impl Page {
 
 fn mouse((x, y): (f32, f32), modifiers: u32) -> MouseEvent {
     MouseEvent { x: x as i32, y: y as i32, modifiers }
+}
+
+/// CEF has no setting for this, but the developer tools do. It lasts as long as the page, also when it goes to
+/// another address.
+fn prefer_dark(host: &BrowserHost, dark: Option<bool>) {
+    let (Some(mut params), Some(mut features)) = (dictionary_value_create(), list_value_create()) else { return };
+    let text = |text: &str| CefString::from(text);
+    if let Some(dark) = dark {
+        let Some(mut feature) = dictionary_value_create() else { return };
+        feature.set_string(Some(&text("name")), Some(&text("prefers-color-scheme")));
+        feature.set_string(Some(&text("value")), Some(&text(if dark { "dark" } else { "light" })));
+        features.set_dictionary(0, Some(&mut feature));
+    }
+    params.set_list(Some(&text("features")), Some(&mut features));
+    host.execute_dev_tools_method(0, Some(&text("Emulation.setEmulatedMedia")), Some(&mut params));
 }
 
 /// Chromium's way to say "wherever the caret is".
@@ -787,9 +829,9 @@ wrap_life_span_handler! {
             let Some(browser) = browser.cloned() else { return };
             OPEN.fetch_add(1, Ordering::SeqCst);
             *lock(&self.page.browser) = Some(browser.clone());
-            let (pending, muted, hidden, focused, zoom, closed) = {
+            let (pending, muted, hidden, focused, zoom, dark, closed) = {
                 let mut state = lock(&self.page.state);
-                (state.pending.take(), state.muted, state.hidden, state.focused, state.zoom, state.closed)
+                (state.pending.take(), state.muted, state.hidden, state.focused, state.zoom, state.dark, state.closed)
             };
             let Some(host) = browser.host() else { return };
             if closed {
@@ -805,6 +847,9 @@ wrap_life_span_handler! {
             }
             if zoom != 1.0 {
                 host.set_zoom_level(zoom_level(zoom));
+            }
+            if dark.is_some() {
+                prefer_dark(&host, dark);
             }
             // The page may have been laid out while Chromium was making it.
             host.notify_screen_info_changed();
@@ -1039,10 +1084,11 @@ wrap_permission_handler! {
     }
 }
 
-fn permission(origin: Option<&CefString>, what: &str, answer: Box<dyn FnOnce(bool) + Send>) -> Ask {
+fn permission(origin: Option<&CefString>, what: &'static str, answer: Box<dyn FnOnce(bool) + Send>) -> Ask {
     let origin = given(origin);
     let site = typed_url::host(&origin).unwrap_or(origin);
-    Ask { title: format!("{site} wants to {what}"), detail: String::new(), yes: "Allow", no: Some("Block"), answer }
+    let title = t("{} wants to {what}").replace("{what}", t(what)).replacen("{}", &site, 1);
+    Ask { title, detail: String::new(), yes: t("Allow"), no: Some(t("Block")), answer }
 }
 
 /// None for a kind Arcus has no words for: it is refused. The numbers are `cef_permission_request_types_t`.
@@ -1078,10 +1124,10 @@ wrap_jsdialog_handler! {
                 return 1;
             }
             self.page.send(PageEvent::Ask(Ask {
-                title: format!("{} says", self.page.origin()),
+                title: t_with("{} says", &self.page.origin()),
                 detail: given(message_text),
-                yes: "OK",
-                no: (dialog_type == JsdialogType::CONFIRM).then_some("Cancel"),
+                yes: t("OK"),
+                no: (dialog_type == JsdialogType::CONFIRM).then_some(t("Cancel")),
                 answer: Box::new(move |yes| callback.cont(yes.into(), None)),
             }));
             1
@@ -1090,10 +1136,10 @@ wrap_jsdialog_handler! {
         fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _message_text: Option<&CefString>, _is_reload: i32, callback: Option<&mut JsdialogCallback>) -> i32 {
             let Some(callback) = callback.cloned() else { return 0 };
             self.page.send(PageEvent::Ask(Ask {
-                title: "Leave this page?".to_owned(),
-                detail: "What you changed on it may not be saved.".to_owned(),
-                yes: "Leave",
-                no: Some("Stay"),
+                title: t("Leave this page?").to_owned(),
+                detail: t("What you changed on it may not be saved.").to_owned(),
+                yes: t("Leave"),
+                no: Some(t("Stay")),
                 answer: Box::new(move |yes| callback.cont(yes.into(), None)),
             }));
             1

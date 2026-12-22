@@ -2,6 +2,8 @@
 
 use arcus_core::{
     Id, Timestamp,
+    internal::SettingsPage,
+    language::{t, t_with},
     suggestions::{self, Suggestion, Target},
 };
 use gpui::{ClickEvent, Context, FontWeight, KeyDownEvent, MouseButton, SharedString, Window, deferred, div, prelude::*, px};
@@ -42,7 +44,7 @@ impl Browser {
             Mode::Name(Naming::NewSpace) => "New space's name",
             Mode::Name(Naming::Space) => "Space's name",
         };
-        self.command_field.update(cx, |field, cx| field.start(text, placeholder, window, cx));
+        self.command_field.update(cx, |field, cx| field.start(text, t(placeholder), window, cx));
         self.command_bar = Some(CommandBar { mode, rows: Vec::new(), chosen: 0 });
         self.close_menu(cx);
         self.update_suggestions(cx);
@@ -81,7 +83,7 @@ impl Browser {
             (Mode::Name(naming), _) => {
                 match naming {
                     Naming::Item(id) => self.store.rename(id, &text),
-                    Naming::Space => self.store.rename_focused_space(&text),
+                    Naming::Space => self.store.rename_space(self.store.focused_space().id, &text),
                     Naming::NewFolder => {
                         self.store.new_folder(&text, now);
                     }
@@ -136,7 +138,8 @@ impl Browser {
                     this.commit_command_bar(window, cx);
                 }))
                 .child(
-                    icon(match row.target {
+                    icon(match &row.target {
+                        Target::Open(url) if SettingsPage::parse(url).is_some() => "settings",
                         Target::Open(_) => "globe",
                         Target::Search(_) => "search",
                         Target::SwitchTo(_) => "switch",
@@ -191,7 +194,7 @@ impl Browser {
 
     pub fn open_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.find_field.read(cx).text().to_owned();
-        self.find_field.update(cx, |field, cx| field.start(&text, "Find in page", window, cx));
+        self.find_field.update(cx, |field, cx| field.start(&text, t("Find in page"), window, cx));
         self.find_open = true;
         cx.focus_view(&self.find_field, window);
         self.find(cx);
@@ -245,9 +248,9 @@ impl Browser {
         let look = self.look;
         let matches = match self.matches {
             None => String::new(),
-            Some(0) => "No match".to_owned(),
-            Some(1) => "1 match".to_owned(),
-            Some(count) => format!("{count} matches"),
+            Some(0) => t("No match").to_owned(),
+            Some(1) => t("1 match").to_owned(),
+            Some(count) => t_with("{} matches", &count.to_string()),
         };
         Some(
             div()

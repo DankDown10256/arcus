@@ -41,6 +41,7 @@ pub enum Action {
     NextSpace,
     PreviousSpace,
     GnomeKeyring,
+    Settings,
     Quit,
 }
 
@@ -100,14 +101,46 @@ pub const ALL: &[ActionInfo] = &[
     info(Action::PreviousSpace, "previousSpace", "Previous Space", &["ctrl-alt-left"], false),
     // Not a command of the Mac app, which has the Mac's keychain.
     info(Action::GnomeKeyring, "gnomeKeyring", "Use GNOME Keyring", &[], true),
+    info(Action::Settings, "settings", "Settings", &["ctrl-,"], true),
     info(Action::Quit, "quit", "Quit", &["ctrl-q"], true),
 ];
+
+/// A shortcut as a person reads it: `ctrl-shift-t` is "Ctrl+Shift+T".
+pub fn readable(shortcut: &str) -> String {
+    let mut words = Vec::new();
+    let mut rest = shortcut;
+    for (prefix, word) in [("ctrl-", "Ctrl"), ("alt-", "Alt"), ("shift-", "Shift")] {
+        if let Some(after) = rest.strip_prefix(prefix) {
+            words.push(word.to_owned());
+            rest = after;
+        }
+    }
+    words.push(match rest {
+        "left" => "←".to_owned(),
+        "right" => "→".to_owned(),
+        "up" => "↑".to_owned(),
+        "down" => "↓".to_owned(),
+        "pageup" => "Page Up".to_owned(),
+        "pagedown" => "Page Down".to_owned(),
+        "tab" => "Tab".to_owned(),
+        key => key.to_uppercase(),
+    });
+    words.join("+")
+}
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn shortcuts_read_as_on_the_keyboard() {
+        assert_eq!(readable("ctrl-shift-t"), "Ctrl+Shift+T");
+        assert_eq!(readable("ctrl--"), "Ctrl+-");
+        assert_eq!(readable("ctrl-alt-left"), "Ctrl+Alt+←");
+        assert_eq!(readable("f5"), "F5");
+    }
 
     #[test]
     fn ids_and_shortcuts_are_unique() {

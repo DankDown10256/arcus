@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use url::Url;
 
+use crate::internal::SettingsPage;
+
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
 }
@@ -46,7 +48,7 @@ pub fn display_host(url: &str) -> Option<String> {
 /// "and/or" is, until it was; a slash at the end always makes it an address.
 pub fn looks_like_url(text: &str, typed_host: impl Fn(&str) -> bool) -> bool {
     let t = text.trim();
-    if is_file_path(t) {
+    if is_file_path(t) || SettingsPage::parse(t).is_some() {
         return true;
     }
     if t.is_empty() || t.contains(' ') {
@@ -76,6 +78,9 @@ pub fn looks_like_url(text: &str, typed_host: impl Fn(&str) -> bool) -> bool {
 /// The address `text` opens, once it is known to be one.
 pub fn from_input(text: &str, home: Option<&Path>) -> String {
     let t = text.trim();
+    if let Some(page) = SettingsPage::parse(t) {
+        return page.url();
+    }
     if is_file_path(t) {
         let path = match (t.strip_prefix('~'), home) {
             (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),

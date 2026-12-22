@@ -32,6 +32,13 @@ impl From<String> for SearchEngine {
 }
 
 impl SearchEngine {
+    pub const ALL: [SearchEngine; 7] = [Self::Google, Self::DuckDuckGo, Self::Bing, Self::Brave, Self::Kagi, Self::Ecosia, Self::Startpage];
+
+    /// Its name in settings.json.
+    pub fn key(self) -> String {
+        self.label().to_lowercase()
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Google => "Google",
@@ -61,6 +68,13 @@ impl SearchEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_engine_is_read_back_from_its_key() {
+        for engine in SearchEngine::ALL {
+            assert_eq!(SearchEngine::from(engine.key()), engine);
+        }
+    }
 
     #[test]
     fn queries_are_encoded() {

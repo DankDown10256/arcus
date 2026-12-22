@@ -15,6 +15,9 @@ It is an early version. Expect bugs, and don't make it your main browser yet.
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
 - Find in page, zoom, downloads, site permissions, developer tools
 - GNOME Keyring support, to keep the key that encrypts your cookies
+- Settings in a tab of their own: light or dark, search engine, language, and each space's name, emoji and colors.
+  Type `arcus::settings` in the command bar
+- English and French
 
 ## Install
 
@@ -69,13 +72,14 @@ ARCUS_DATA_DIR=/tmp/arcus CEF_PATH=~/.local/share/cef cargo run -p arcus
 | Ctrl+Shift+K | Clear Today |
 | Ctrl+S | Show or hide the sidebar |
 | Ctrl+Shift+S | Show the sidebar only on hover |
+| Ctrl+, | Settings |
 
-The rest are in [actions.rs](crates/arcus-core/src/actions.rs).
+The rest are in `arcus::settings/shortcuts`.
 
 ## What's missing
 
 - Chrome extensions, ad blocking, and Widevine, so no Netflix or Spotify
-- Split view, importing from other browsers, sync, a settings window
+- Split view, importing from other browsers, sync, changing the shortcuts
 - Knowing which tabs play sound: Clear can close the one with your music
 - Copying images out of a page. Text works
 - HTTP sign-in dialogs and `prompt()`
@@ -94,8 +98,8 @@ Arcus and copy `sidebar.json` there.
 ### GNOME Keyring
 
 Chromium encrypts cookies with a key, and chooses where to keep that key by looking at your desktop. To always use
-GNOME Keyring, run "Use GNOME Keyring" from the command bar and restart Arcus. If the keyring is locked, it asks for
-its password when Arcus starts. Run the command again to go back to Chromium's choice.
+GNOME Keyring, turn it on in `arcus::settings/privacy` and restart Arcus. If the keyring is locked, it asks for its
+password when Arcus starts. Turn it off to go back to Chromium's choice.
 
 For a single run, use `arcus --password-store=gnome-libsecret`. If the keyring can't be reached or stays locked,
 sites may ask you to sign in again.
@@ -116,7 +120,7 @@ engine. `xtask` is the installer.
 
 The design, the sidebar model and most of the rules come from [Cra](https://github.com/crabrowser/cra) by Victor
 Kildahl and its contributors. Arcus is a separate project, so please report its bugs
-[here](https://github.com/dankdown10256/arcus/issues) and not to them.
+[here](https://github.com/dankdown10256/arcus/issues) and not to them. The principal LLM used for some features is [Claude Opus 5.6](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6)
 
 Arc is a trademark of The Browser Company. Arcus isn't affiliated with them.
 

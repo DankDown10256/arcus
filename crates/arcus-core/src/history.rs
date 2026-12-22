@@ -45,6 +45,12 @@ impl History {
         &self.entries
     }
 
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.index.clear();
+        self.dirty = true;
+    }
+
     fn entry(&mut self, url: &str, now: Timestamp) -> &mut HistoryEntry {
         self.dirty = true;
         if !self.index.contains_key(url) {

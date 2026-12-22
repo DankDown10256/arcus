@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -12,11 +12,13 @@ use arcus_core::{
     actions::Action,
     close_successor::PinnedClose,
     history::History,
+    internal::SettingsPage,
+    language::{self, Language, t, t_with},
     model::{SidebarDocument, SidebarItem},
     paths::Paths,
     persistence::JsonFile,
     session::{FLOATING_MARGIN, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, Session, SidebarMode, floating_sidebar_is_out, wants_gnome_keyring},
-    settings::Settings,
+    settings::{Change, Settings, SettingsFile, wanted_language},
     store::{Closed, Placement, Section, Store},
     typed_url, zoom,
 };
@@ -45,6 +47,7 @@ const FRAME: f32 = 10.;
 const WINDOW_CORNER: f32 = 12.;
 const SLIDE_TIME: Duration = Duration::from_millis(180);
 const SESSION_FILE: &str = "arcus-session.json";
+const SETTINGS_FILE: &str = "settings.json";
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 const TOAST_TIME: Duration = Duration::from_secs(4);
 const AUTO_ARCHIVE_EVERY: Duration = Duration::from_secs(600);
@@ -68,18 +71,25 @@ struct Files {
     archive: JsonFile,
     history: JsonFile,
     session: JsonFile,
+    settings: JsonFile,
 }
 
 /// What the data folder holds, read before there is a window.
 pub struct Saved {
     store: Store,
     history: History,
-    settings: Settings,
+    settings_file: SettingsFile,
     files: Files,
     favicons: Favicons,
+    data_folder: PathBuf,
 }
 
 impl Saved {
+    /// Like `wants_gnome_keyring`, for what Chromium has to know as it starts.
+    pub fn wanted_language(paths: &Paths) -> Language {
+        std::fs::read(paths.data.join(SETTINGS_FILE)).map(|file| wanted_language(&file)).unwrap_or_default()
+    }
+
     /// Only looks, so it can run while another Arcus has the files.
     pub fn wants_gnome_keyring(paths: &Paths) -> bool {
         std::fs::read(paths.data.join(SESSION_FILE)).is_ok_and(|file| wants_gnome_keyring(&file))
@@ -93,12 +103,15 @@ impl Saved {
             archive: JsonFile::new(&paths.data, "archive.json"),
             history: JsonFile::new(&paths.data, "history.json"),
             session: JsonFile::new(&paths.data, SESSION_FILE),
+            settings: JsonFile::new(&paths.data, SETTINGS_FILE),
         };
-        let settings: Settings = JsonFile::new(&paths.data, "settings.json").load()?.unwrap_or_default();
+        let settings_file = SettingsFile::new(files.settings.load()?.unwrap_or_default());
         let document = files.sidebar.load()?.unwrap_or_else(|| SidebarDocument::fresh(now));
-        let store = Store::new(document, files.archive.load()?.unwrap_or_default(), files.session.load()?.unwrap_or_default(), settings.clone(), now);
+        let store =
+            Store::new(document, files.archive.load()?.unwrap_or_default(), files.session.load()?.unwrap_or_default(), settings_file.settings(), now);
         let history = History::new(files.history.load()?.unwrap_or_default());
-        Ok(Saved { store, history, settings, files, favicons: Favicons::new(paths.data.join("Favicons")) })
+        let favicons = Favicons::new(paths.data.join("Favicons"));
+        Ok(Saved { store, history, settings_file, files, favicons, data_folder: paths.data.clone() })
     }
 
     pub fn session(&self) -> &Session {
@@ -129,7 +142,10 @@ struct Question {
 pub struct Browser {
     pub store: Store,
     pub history: History,
+    /// What `settings_file` says, read once. `change_settings` changes both.
     pub settings: Settings,
+    settings_file: SettingsFile,
+    pub data_folder: PathBuf,
     files: Files,
     pub favicons: Favicons,
     engine: Engine,
@@ -142,6 +158,12 @@ pub struct Browser {
     pub find_open: bool,
     pub find_field: Entity<TextField>,
     pub matches: Option<u32>,
+    /// The settings page in front, as last drawn up by `show_selected`.
+    settings_shown: Option<SettingsPage>,
+    /// The space the settings edit. None is the one in front.
+    pub settings_space: Option<Id>,
+    pub space_field: Entity<TextField>,
+    pub emoji_field: Entity<TextField>,
     pub menu: Option<Menu>,
     /// The text, and what will take it away.
     pub toast: Option<(SharedString, Task<()>)>,
@@ -161,7 +183,7 @@ pub struct Browser {
 /// The sidebar's edge while it is dragged.
 struct SidebarEdge;
 
-fn is_dark(window: &Window) -> bool {
+pub fn is_dark(window: &Window) -> bool {
     matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
 
@@ -170,7 +192,11 @@ impl Browser {
         let page_view = cx.new(|cx| PageView::new(window, cx));
         let command_field = cx.new(TextField::new);
         let find_field = cx.new(TextField::new);
+        let space_field = cx.new(TextField::new);
+        let emoji_field = cx.new(TextField::new);
         let subscriptions = vec![
+            cx.subscribe_in(&space_field, window, |this, _, _: &Changed, window, cx| this.space_name_typed(window, cx)),
+            cx.subscribe_in(&emoji_field, window, |this, _, _: &Changed, window, cx| this.space_emoji_typed(window, cx)),
             cx.subscribe(&command_field, |this, _, _: &Changed, cx| this.update_suggestions(cx)),
             cx.subscribe(&find_field, |this, _, _: &Changed, cx| this.find(cx)),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -202,11 +228,14 @@ impl Browser {
         })
         .detach();
 
-        let look = Look::new(saved.store.focused_space().theme.paint(is_dark(window)));
+        let settings = saved.settings_file.settings();
+        let look = Look::new(saved.store.focused_space().theme.paint_as(settings.website_appearance.forces_dark(), is_dark(window)));
         let mut browser = Browser {
             store: saved.store,
             history: saved.history,
-            settings: saved.settings,
+            settings,
+            settings_file: saved.settings_file,
+            data_folder: saved.data_folder,
             files: saved.files,
             favicons: saved.favicons,
             engine,
@@ -218,6 +247,10 @@ impl Browser {
             find_open: false,
             find_field,
             matches: None,
+            settings_shown: None,
+            settings_space: None,
+            space_field,
+            emoji_field,
             menu: None,
             toast: None,
             questions: VecDeque::new(),
@@ -248,7 +281,32 @@ impl Browser {
     }
 
     fn paint_theme(&mut self, window: &Window) {
-        self.look = Look::new(self.store.focused_space().theme.paint(is_dark(window)));
+        self.look = Look::new(self.store.focused_space().theme.paint_as(self.settings.website_appearance.forces_dark(), is_dark(window)));
+    }
+
+    pub fn change_settings(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_file.change(change);
+        self.settings = self.settings_file.settings();
+        self.store.set_settings(self.settings.clone());
+        match change {
+            Change::Language(language) => {
+                language::speak(&language.tag(&language::system_locale()));
+                self.show_toast(t("Restart Arcus for the change to apply"), cx);
+            }
+            Change::Appearance(appearance) => {
+                for loaded in self.pages.values() {
+                    loaded.page.set_dark(appearance.forces_dark());
+                }
+            }
+            _ => {}
+        }
+        self.changed(window, cx);
+    }
+
+    pub fn set_sidebar(&mut self, mode: SidebarMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.update_session(|session| session.set_sidebar(mode));
+        self.sidebar_out = false;
+        self.changed(window, cx);
     }
 
     fn save_soon(&mut self, cx: &mut Context<Self>) {
@@ -290,9 +348,13 @@ impl Browser {
             let result = self.files.history.save(&self.history.entries());
             note(&mut self.history.dirty, result);
         }
+        if self.settings_file.dirty {
+            let result = self.files.settings.save(self.settings_file.fields());
+            note(&mut self.settings_file.dirty, result);
+        }
         if let Some(error) = failure {
             eprintln!("can't save: {error}");
-            self.show_toast("Your tabs couldn't be saved. Is the disk full?", cx);
+            self.show_toast(t("Your tabs couldn't be saved. Is the disk full?"), cx);
         }
     }
 
@@ -325,10 +387,14 @@ impl Browser {
             self.set_page_fullscreen(false, window, cx);
             self.find_open = false;
             self.close_menu(cx);
-            if self.command_bar.is_none() {
-                self.focus_page(window, cx);
-            }
         }
+        // A settings page may have had a field with the keyboard, which is gone with it.
+        let settings = self.settings_page();
+        let is_another_settings = std::mem::replace(&mut self.settings_shown, settings) != settings;
+        if (is_another || is_another_settings) && self.command_bar.is_none() {
+            self.focus_page(window, cx);
+        }
+        self.fill_space_fields(window, cx);
     }
 
     pub fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -367,7 +433,7 @@ impl Browser {
 
     pub fn copy_text(&mut self, text: String, said: &'static str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.show_toast(said, cx);
+        self.show_toast(t(said), cx);
     }
 
     // Pages
@@ -384,14 +450,23 @@ impl Browser {
         self.pages.contains_key(&id)
     }
 
+    /// Its page isn't loaded, so a click will take a moment. The settings have none to load.
+    pub fn is_asleep(&self, id: Id) -> bool {
+        !self.is_loaded(id) && !self.url(id).is_some_and(|url| SettingsPage::parse(&url).is_some())
+    }
+
     pub fn is_loading(&self, id: Id) -> bool {
         self.pages.get(&id).is_some_and(|loaded| loaded.loading)
     }
 
     /// The tab's page, made and loading if it had none. A tab moved to a space on another profile gets a new
-    /// page: a page can't change profile.
+    /// page: a page can't change profile. None for the settings, which Arcus draws.
     fn ensure_page(&mut self, id: Id) -> Option<Page> {
         let tab = self.store.item(id)?.tab()?;
+        if SettingsPage::parse(&tab.url).is_some() {
+            self.drop_page(id);
+            return None;
+        }
         let profile = self.store.space_of(id)?.profile_id;
         if let Some(loaded) = self.pages.get(&id).filter(|loaded| loaded.profile == profile) {
             return Some(loaded.page.clone());
@@ -405,6 +480,7 @@ impl Browser {
     fn attach(&mut self, id: Id, page: Page, profile: Option<Id>) {
         // `PageView::show` is what brings a page out.
         page.set_hidden(true);
+        page.set_dark(self.settings.website_appearance.forces_dark());
         self.pages.insert(id, LoadedPage { page, profile, title: String::new(), loading: false, progress: 0., back: false, forward: false });
     }
 
@@ -424,11 +500,11 @@ impl Browser {
         match event {
             Event::Page(page, event) => self.page_reported(page, event, window, cx),
             Event::Download(event) => {
-                let name = |path: &Path| path.file_name().map_or_else(|| "The file".to_owned(), |name| name.to_string_lossy().into_owned());
+                let name = |path: &Path| path.file_name().map_or_else(|| t("The file").to_owned(), |name| name.to_string_lossy().into_owned());
                 let text = match &event {
-                    DownloadEvent::Started(path) => format!("Downloading {}", name(path)),
-                    DownloadEvent::Finished(path) => format!("{} is in your downloads", name(path)),
-                    DownloadEvent::Failed(path) => format!("{} didn't download", name(path)),
+                    DownloadEvent::Started(path) => t_with("Downloading {}", &name(path)),
+                    DownloadEvent::Finished(path) => t_with("{} is in your downloads", &name(path)),
+                    DownloadEvent::Failed(path) => t_with("{} didn't download", &name(path)),
                 };
                 self.show_toast(text, cx);
             }
@@ -476,7 +552,7 @@ impl Browser {
                 self.history.visited(&url, &loaded.title, Timestamp::now());
                 self.save_soon(cx);
             }
-            PageEvent::Failed(reason) => self.show_toast(format!("The page didn't load ({reason})"), cx),
+            PageEvent::Failed(reason) => self.show_toast(t_with("The page didn't load ({})", &reason), cx),
             PageEvent::Favicon { host, png } => {
                 self.favicons.put(&host, png);
                 cx.notify();
@@ -493,10 +569,10 @@ impl Browser {
                 let scheme = url.split(':').next().unwrap_or_default().to_owned();
                 self.ask(
                     Question {
-                        title: format!("Open this {scheme} link in another app?"),
+                        title: t_with("Open this {} link in another app?", &scheme),
                         detail: url.clone(),
-                        yes: "Open".to_owned(),
-                        no: Some("Cancel".to_owned()),
+                        yes: t("Open").to_owned(),
+                        no: Some(t("Cancel").to_owned()),
                         answer: Box::new(move |_, open, _, cx| {
                             if open {
                                 cx.open_url(&url);
@@ -549,7 +625,7 @@ impl Browser {
             PageEvent::Closed => self.close_tab(id, window, cx),
             PageEvent::Crashed => {
                 loaded.loading = false;
-                self.show_toast("The page crashed. Refresh to load it again.", cx);
+                self.show_toast(t("The page crashed. Refresh to load it again."), cx);
             }
         }
     }
@@ -597,6 +673,10 @@ impl Browser {
 
     /// An address from another program, the command line or the command bar.
     pub fn open_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = SettingsPage::parse(url) {
+            self.open_settings(page, window, cx);
+            return;
+        }
         self.store.open_tab(url, Placement::Foreground, Timestamp::now());
         self.changed(window, cx);
     }
@@ -610,7 +690,9 @@ impl Browser {
 
     /// What the command bar was given.
     pub fn go_to(&mut self, url: &str, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.store.selected().filter(|_| mode == Mode::EditAddress) else {
+        // The settings don't take the place of a page someone is on.
+        let stays = mode == Mode::EditAddress && SettingsPage::parse(url).is_none();
+        let Some(id) = self.store.selected().filter(|_| stays) else {
             self.open_url(url, window, cx);
             return;
         };
@@ -677,7 +759,7 @@ impl Browser {
         }
     }
 
-    fn url(&self, id: Id) -> Option<String> {
+    pub fn url(&self, id: Id) -> Option<String> {
         self.store.item(id).and_then(SidebarItem::tab).map(|tab| tab.url.clone())
     }
 
@@ -691,15 +773,16 @@ impl Browser {
             Action::NewTab => self.open_command_bar(Mode::NewTab, "", window, cx),
             Action::OpenCommandBar => {
                 let url = selected.and_then(|id| self.url(id)).filter(|url| url != "about:blank").unwrap_or_default();
+                let url = SettingsPage::parse(&url).map_or(url, SettingsPage::address);
                 self.open_command_bar(if selected.is_some() { Mode::EditAddress } else { Mode::NewTab }, &url, window, cx);
             }
             Action::CloseTab => match selected {
                 Some(id) => self.close_tab(id, window, cx),
-                None => self.show_toast("No tab is open. Ctrl+Q quits.", cx),
+                None => self.show_toast(t("No tab is open. Ctrl+Q quits."), cx),
             },
             Action::ReopenClosedTab => match self.store.reopen_last(now) {
                 Some(_) => self.changed(window, cx),
-                None => self.show_toast("No closed tab to restore", cx),
+                None => self.show_toast(t("No closed tab to restore"), cx),
             },
             Action::CopyUrl => {
                 if let Some(url) = selected.and_then(|id| self.url(id)) {
@@ -724,7 +807,7 @@ impl Browser {
                 self.changed(window, cx);
                 // Nothing on screen says where the sidebar went.
                 if self.store.session().sidebar() == SidebarMode::OnHover {
-                    self.show_toast("The sidebar comes out at the left edge", cx);
+                    self.show_toast(t("The sidebar comes out at the left edge"), cx);
                 }
             }
             Action::Reload | Action::HardReload => {
@@ -768,7 +851,7 @@ impl Browser {
                 let title = self.store.focused_space().title.clone();
                 self.open_command_bar(Mode::Name(Naming::Space), &title, window, cx);
             }
-            Action::DeleteSpace => self.ask_delete_space(window, cx),
+            Action::DeleteSpace => self.ask_delete_space(self.store.focused_space().id, window, cx),
             Action::ClearToday => {
                 let gone = self.store.clear_today(&HashSet::new(), now);
                 self.drop_pages(&gone);
@@ -796,6 +879,7 @@ impl Browser {
                 }
             }
             Action::GnomeKeyring => self.ask_gnome_keyring(window, cx),
+            Action::Settings => self.open_settings(self.settings_page().unwrap_or(SettingsPage::General), window, cx),
             Action::Quit => {
                 self.closing(window, cx);
                 window.remove_window();
@@ -837,7 +921,7 @@ impl Browser {
         self.changed(window, cx);
     }
 
-    fn ask_gnome_keyring(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_gnome_keyring(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let using = self.store.session().gnome_keyring;
         let (title, detail, yes) = if using {
             (
@@ -853,36 +937,54 @@ impl Browser {
             )
         };
         let question = Question {
-            title: title.to_owned(),
-            detail: detail.to_owned(),
-            yes: yes.to_owned(),
-            no: Some("Cancel".to_owned()),
+            title: t(title).to_owned(),
+            detail: t(detail).to_owned(),
+            yes: t(yes).to_owned(),
+            no: Some(t("Cancel").to_owned()),
             answer: Box::new(move |this, yes, _, cx| {
                 if yes {
                     this.store.update_session(|session| session.gnome_keyring = !using);
                     this.save_soon(cx);
-                    this.show_toast("Restart Arcus for the change to apply", cx);
+                    this.show_toast(t("Restart Arcus for the change to apply"), cx);
                 }
             }),
         };
         self.ask(question, window, cx);
     }
 
-    fn ask_delete_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_delete_space(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(space) = self.store.space(id) else { return };
         if self.store.spaces().len() < 2 {
-            self.show_toast("This is your only space", cx);
+            self.show_toast(t("This is your only space"), cx);
             return;
         }
         let question = Question {
-            title: format!("Delete {}?", self.store.focused_space().title),
-            detail: "Its tabs go to the archive. Its folders are removed.".to_owned(),
-            yes: "Delete".to_owned(),
-            no: Some("Cancel".to_owned()),
-            answer: Box::new(|this, delete, window, cx| {
+            title: t_with("Delete {}?", &space.title),
+            detail: t("Its tabs go to the archive. Its folders are removed.").to_owned(),
+            yes: t("Delete").to_owned(),
+            no: Some(t("Cancel").to_owned()),
+            answer: Box::new(move |this, delete, window, cx| {
                 if delete {
-                    let gone = this.store.delete_focused_space(Timestamp::now());
+                    let gone = this.store.delete_space(id, Timestamp::now());
                     this.drop_pages(&gone);
                     this.changed(window, cx);
+                }
+            }),
+        };
+        self.ask(question, window, cx);
+    }
+
+    pub fn ask_clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: t("Clear your history?").to_owned(),
+            detail: t("The command bar will no longer suggest the pages you visited. Open tabs stay.").to_owned(),
+            yes: t("Clear").to_owned(),
+            no: Some(t("Cancel").to_owned()),
+            answer: Box::new(|this, clear, _, cx| {
+                if clear {
+                    this.history.clear();
+                    this.save_soon(cx);
+                    cx.notify();
                 }
             }),
         };
@@ -953,7 +1055,7 @@ impl Browser {
 
     // Drawing
 
-    fn render_page(&self, sidebar: bool, bare: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_page(&self, sidebar: bool, bare: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.look;
         let margin = px(if bare { 0. } else { PAGE_MARGIN });
         let corner = px(if bare { 0. } else { PAGE_CORNER });
@@ -962,9 +1064,10 @@ impl Browser {
         let page = if self.store.selected().is_some() {
             None
         } else {
-            let hint = div().absolute().inset_0().flex().items_center().justify_center().text_size(px(14.)).text_color(look.ink(0.4)).child("Ctrl+T opens a tab");
+            let hint = div().absolute().inset_0().flex().items_center().justify_center().text_size(px(14.)).text_color(look.ink(0.4)).child(t("Ctrl+T opens a tab"));
             Some(hint)
         };
+        let settings = self.settings_page().map(|page| self.render_settings(page, window, cx));
         div().flex_1().min_w_0().h_full().py(margin).pr(margin).pl(if sidebar { px(0.) } else { margin }).child(
             div()
                 .relative()
@@ -975,6 +1078,7 @@ impl Browser {
                 .when(!bare, |card| card.shadow(shadow(1., 4., 0.22)))
                 .child(self.page_view.clone())
                 .children(page)
+                .children(settings)
                 .children(progress.map(|progress| div().absolute().top_0().left_0().h(px(2.)).w(gpui::relative(progress.clamp(0., 1.))).bg(look.ink(0.45))))
                 .children(self.render_find_bar(cx)),
         )
@@ -1040,7 +1144,7 @@ impl Render for Browser {
                 }
             }))
             .when(sidebar, |content| content.child(self.render_sidebar(window, cx)))
-            .child(self.render_page(sidebar, bare, cx))
+            .child(self.render_page(sidebar, bare, window, cx))
             .when(sidebar, |content| content.child(self.render_sidebar_edge()))
             // With the sidebar away, the room above the page is what moves the window.
             .when(!sidebar && !bare, |content| {

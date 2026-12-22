@@ -1,6 +1,12 @@
 //! The menus on a row of the sidebar and on the page.
 
-use arcus_core::{Id, actions::Action, model::SidebarItem, store::Section};
+use arcus_core::{
+    Id,
+    actions::Action,
+    language::{t, t_with},
+    model::SidebarItem,
+    store::Section,
+};
 use gpui::{ClickEvent, Context, MouseButton, Pixels, Point, SharedString, Window, anchored, deferred, div, prelude::*, px};
 
 use crate::{browser::Browser, chromium::PageMenu, style::shadow};
@@ -32,8 +38,8 @@ pub struct Menu {
     entries: Vec<Entry>,
 }
 
-fn item(label: impl Into<SharedString>, command: Command) -> Entry {
-    Entry::Item(label.into(), command)
+fn item(label: &'static str, command: Command) -> Entry {
+    Entry::Item(t(label).into(), command)
 }
 
 impl Browser {
@@ -56,7 +62,7 @@ impl Browser {
                 Command::OnTab(Action::FavoriteTab, id),
             ));
             for space in self.store.spaces().iter().filter(|space| space.id != self.store.focused_space().id) {
-                entries.push(item(format!("Move to {}", space.title), Command::MoveToSpace(id, space.id)));
+                entries.push(Entry::Item(t_with("Move to {}", &space.title).into(), Command::MoveToSpace(id, space.id)));
             }
             entries.push(Entry::Line);
             entries.push(item("Rename…", Command::OnTab(Action::RenameTab, id)));
@@ -91,7 +97,7 @@ impl Browser {
         if menu.editable {
             entries.push(item("Paste", Command::Paste));
         } else if !selection.is_empty() {
-            entries.push(item(format!("Search {}", self.settings.search_engine.label()), Command::Search(selection.clone())));
+            entries.push(Entry::Item(t_with("Search {}", self.settings.search_engine.label()).into(), Command::Search(selection.clone())));
         }
         if entries.is_empty() {
             entries.push(item("Go Back", Command::Run(Action::GoBack)));

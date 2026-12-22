@@ -69,7 +69,7 @@ impl Session {
         }
     }
 
-    fn set_sidebar(&mut self, mode: SidebarMode) {
+    pub fn set_sidebar(&mut self, mode: SidebarMode) {
         self.sidebar_visible = mode == SidebarMode::Shown;
         self.sidebar_on_hover = mode == SidebarMode::OnHover;
     }

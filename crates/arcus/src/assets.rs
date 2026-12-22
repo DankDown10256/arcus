@@ -14,6 +14,7 @@ const ICONS: &[(&str, &str)] = &[
     ("minimize", r#"<path d="M4 8h8"/>"#),
     ("maximize", r#"<rect x="4" y="4" width="8" height="8" rx="1.5"/>"#),
     ("globe", r#"<circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c4 3.5 4 7.5 0 11M8 2.5c-4 3.5-4 7.5 0 11"/>"#),
+    ("settings", r#"<path d="M2.5 5h6M12.5 5h1M2.5 11h1M7.5 11h6"/><circle cx="10.5" cy="5" r="1.9"/><circle cx="5.5" cy="11" r="1.9"/>"#),
     ("search", r#"<circle cx="7" cy="7" r="4"/><path d="m10 10 3.5 3.5"/>"#),
     ("switch", r#"<path d="M3 8h10M9.5 4.5 13 8l-3.5 3.5"/>"#),
     ("command", r#"<path d="m4 5 3 3-3 3M8.5 11.5H12"/>"#),

@@ -2,7 +2,17 @@
 
 use std::time::Duration;
 
-use arcus_core::{Id, actions::Action, favorites, model::SidebarItem, session::SidebarMode, store::Section, typed_url};
+use arcus_core::{
+    Id,
+    actions::Action,
+    favorites,
+    internal::SettingsPage,
+    language::t,
+    model::{SidebarItem, Space},
+    session::SidebarMode,
+    store::Section,
+    typed_url,
+};
 use gpui::{
     Animation, AnimationExt, AnyElement, ClickEvent, Context, Decorations, FontWeight, MouseButton, MouseDownEvent, SharedString, Transformation, Window,
     WindowButton, div, img, percentage, prelude::*, px,
@@ -30,7 +40,7 @@ impl Browser {
         cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<gpui::Div> {
-        let look = self.look;
+        let (look, tooltip) = (self.look, t(tooltip));
         div()
             .id(id)
             .flex_none()
@@ -120,7 +130,8 @@ impl Browser {
     fn render_address(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.look;
         let url = self.store.selected().and_then(|id| self.store.item(id)).and_then(SidebarItem::tab).map(|tab| tab.url.as_str());
-        let shown = url.and_then(typed_url::display_host).or(url.filter(|url| *url != "about:blank").map(str::to_owned));
+        let settings = url.and_then(SettingsPage::parse).map(SettingsPage::address);
+        let shown = settings.or(url.and_then(typed_url::display_host)).or(url.filter(|url| *url != "about:blank").map(str::to_owned));
         div()
             .id("address")
             .flex_none()
@@ -135,7 +146,7 @@ impl Browser {
             .hover(move |style| style.bg(look.pill_hover()))
             .text_color(look.ink(0.75))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.run(Action::OpenCommandBar, window, cx)))
-            .child(div().min_w_0().truncate().child(SharedString::from(shown.unwrap_or_else(|| "Search or Enter URL…".to_owned()))))
+            .child(div().min_w_0().truncate().child(SharedString::from(shown.unwrap_or_else(|| t("Search or Enter URL…").to_owned()))))
     }
 
     fn render_favorites(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -157,7 +168,7 @@ impl Browser {
                     .justify_center()
                     .rounded(px(12.))
                     .map(|tile| if self.store.selected() == Some(item.id) { tile.bg(look.selected()) } else { tile.bg(look.pill()).hover(move |style| style.bg(look.pill_hover())) })
-                    .when(!self.is_loaded(item.id), |tile| tile.opacity(0.6))
+                    .when(self.is_asleep(item.id), |tile| tile.opacity(0.6))
                     .child(self.tab_icon(item, 20.));
                 self.interactive(tile, item, cx)
             })
@@ -193,8 +204,8 @@ impl Browser {
                 .text_color(look.ink(0.38))
                 .hover(move |style| style.text_color(look.ink(0.7)))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.run(Action::ClearToday, window, cx)))
-                .tooltip(move |_, cx| cx.new(|_| Tag { text: "Archive the tabs you aren't using".into(), look }).into())
-                .child("Clear")
+                .tooltip(move |_, cx| cx.new(|_| Tag { text: t("Archive the tabs you aren't using").into(), look }).into())
+                .child(t("Clear"))
         });
         let line = div()
             .id("today-line")
@@ -222,7 +233,7 @@ impl Browser {
             .hover(move |style| style.bg(look.hover()))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.run(Action::NewTab, window, cx)))
             .child(icon("plus").text_color(look.ink(0.5)))
-            .child("New Tab");
+            .child(t("New Tab"));
         let today: Vec<_> = today.into_iter().filter_map(|row| self.render_row(row.id, row.depth, cx)).collect();
 
         div().id("tabs").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.)).child(title).children(pinned).child(line).child(new_tab).children(today)
@@ -259,7 +270,7 @@ impl Browser {
             .gap(px(10.))
             .rounded(px(10.))
             .map(|row| if self.store.selected() == Some(id) { row.bg(look.selected()) } else { row.hover(move |style| style.bg(look.hover())) })
-            .child(div().flex_none().when(!item.is_folder() && !loaded, |picture| picture.opacity(0.6)).child(picture))
+            .child(div().flex_none().when(!item.is_folder() && self.is_asleep(id), |picture| picture.opacity(0.6)).child(picture))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(item.display_title())))
             .when(item.tab().is_some_and(|tab| tab.muted), |row| row.child(icon("muted").text_color(look.ink(0.5))))
             .children(close);
@@ -292,6 +303,9 @@ impl Browser {
                 })
                 .into_any_element();
         }
+        if item.tab().is_some_and(|tab| SettingsPage::parse(&tab.url).is_some()) {
+            return icon("settings").size(px(size)).text_color(faint).into_any_element();
+        }
         let host = item.tab().and_then(|tab| typed_url::host(&tab.url));
         match host.and_then(|host| self.favicons.get(&host)) {
             Some(picture) => img(picture).size(px(size)).flex_none().into_any_element(),
@@ -309,8 +323,6 @@ impl Browser {
             .map(|space| {
                 let id = space.id;
                 let title = SharedString::from(space.title.clone());
-                // A space with one of the Mac's system symbols has no picture here: its first letter stands in.
-                let face: String = if space.emoji.is_empty() { space.title.chars().take(1).collect() } else { space.emoji.clone() };
                 div()
                     .id(SharedString::from(format!("space-{id}")))
                     .flex_none()
@@ -324,12 +336,17 @@ impl Browser {
                     .when(id != focused, |space| space.opacity(0.45))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.focus_space(id, window, cx)))
                     .tooltip(move |_, cx| cx.new(|_| Tag { text: title.clone(), look }).into())
-                    .child(SharedString::from(face))
+                    .child(space_face(space))
             })
             .collect();
         let add = self.icon_button("new-space", "plus", "New Space", cx, |this, window, cx| this.run(Action::NewSpace, window, cx));
         div().id("spaces").flex_none().pt(px(6.)).flex().flex_wrap().justify_center().gap(px(4.)).children(spaces).child(add)
     }
+}
+
+/// The space's icon. One with a system symbol of the Mac has no picture here: its first letter stands in.
+pub fn space_face(space: &Space) -> SharedString {
+    if space.emoji.is_empty() { space.title.chars().take(1).collect::<String>().into() } else { space.emoji.clone().into() }
 }
 
 /// Lets a dragged row land here. `target` is an item, or a whole list.

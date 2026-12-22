@@ -7,6 +7,7 @@ use crate::{
     Id, Timestamp,
     actions::{self, Action},
     history::History,
+    language::{t, t_with},
     search::SearchEngine,
     store::Store,
     typed_url,
@@ -57,11 +58,11 @@ pub fn suggest(text: &str, store: &Store, history: &History, engine: SearchEngin
     let query = typed.to_lowercase();
     let first = if typed_url::looks_like_url(typed, |host| history.has_typed_host(host)) {
         let url = typed_url::from_input(typed, home);
-        Suggestion { title: typed.to_owned(), detail: "Open address".to_owned(), target: Target::Open(url) }
+        Suggestion { title: typed.to_owned(), detail: t("Open address").to_owned(), target: Target::Open(url) }
     } else {
         Suggestion {
             title: typed.to_owned(),
-            detail: format!("Search {}", engine.label()),
+            detail: t_with("Search {}", engine.label()),
             target: Target::Search(engine.search_url(typed)),
         }
     };
@@ -79,8 +80,9 @@ pub fn suggest(text: &str, store: &Store, history: &History, engine: SearchEngin
         }
     }
     for info in actions::ALL.iter().filter(|info| info.in_command_bar) {
-        if let Some(score) = score(&query, info.name, "") {
-            ranked.push((score, Suggestion { title: info.name.to_owned(), detail: "Command".to_owned(), target: Target::Run(info.action) }));
+        // The English name works too, for a habit or a guide.
+        if let Some(score) = score(&query, t(info.name), "").or_else(|| score(&query, info.name, "")) {
+            ranked.push((score, Suggestion { title: t(info.name).to_owned(), detail: t("Command").to_owned(), target: Target::Run(info.action) }));
         }
     }
     for entry in history.entries() {
@@ -102,7 +104,7 @@ pub fn suggest(text: &str, store: &Store, history: &History, engine: SearchEngin
 
 fn tab_row(store: &Store, id: Id) -> Suggestion {
     let title = store.item(id).map(|item| item.display_title()).unwrap_or_default();
-    Suggestion { title, detail: "Switch to tab".to_owned(), target: Target::SwitchTo(id) }
+    Suggestion { title, detail: t("Switch to tab").to_owned(), target: Target::SwitchTo(id) }
 }
 
 /// An empty command bar offers the tabs shown last.
@@ -135,6 +137,7 @@ mod tests {
         let (store, history) = (store(), History::default());
         assert_eq!(rows("example.com", &store, &history)[0].target, Target::Open("https://example.com".to_owned()));
         assert_eq!(rows("two words", &store, &history)[0].target, Target::Search("https://duckduckgo.com/?q=two%20words".to_owned()));
+        assert_eq!(rows("arcus::settings", &store, &history)[0].target, Target::Open("arcus://settings".to_owned()));
         assert!(rows("", &store, &history).is_empty());
     }
 
