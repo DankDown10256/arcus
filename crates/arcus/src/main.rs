@@ -35,7 +35,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     // This also makes sure that no other Arcus writes the files read next.
-    let (engine, events) = match Engine::start(&paths) {
+    let (engine, events) = match Engine::start(&paths, Saved::wants_gnome_keyring(&paths)) {
         Start::Ready(engine, events) => (engine, events),
         Start::AlreadyRunning => return ExitCode::SUCCESS,
         Start::Failed => {

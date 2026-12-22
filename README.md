@@ -14,6 +14,7 @@ It is an early version. Expect bugs, and don't make it your main browser yet.
 - A command bar for addresses, searches, open tabs, history and commands
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
 - Find in page, zoom, downloads, site permissions, developer tools
+- GNOME Keyring support, to keep the key that encrypts your cookies
 
 ## Install
 
@@ -78,6 +79,7 @@ The rest are in [actions.rs](crates/arcus-core/src/actions.rs).
 - Knowing which tabs play sound: Clear can close the one with your music
 - Copying images out of a page. Text works
 - HTTP sign-in dialogs and `prompt()`
+- The browser's own "Sign in with Google" dialog (FedCM). It is off, and sites use their popup
 
 Chromium paints each page into memory and Arcus copies it to the screen, so large videos cost more than in a
 regular browser.
@@ -88,6 +90,15 @@ Everything is in `~/.local/share/arcus`, Chromium's profiles included. Its log i
 
 The sidebar, archive, history and settings files use Cra's format. To bring your sidebar over from a Mac, quit
 Arcus and copy `sidebar.json` there.
+
+### GNOME Keyring
+
+Chromium encrypts cookies with a key, and chooses where to keep that key by looking at your desktop. To always use
+GNOME Keyring, run "Use GNOME Keyring" from the command bar and restart Arcus. If the keyring is locked, it asks for
+its password when Arcus starts. Run the command again to go back to Chromium's choice.
+
+For a single run, use `arcus --password-store=gnome-libsecret`. If the keyring can't be reached or stays locked,
+sites may ask you to sign in again.
 
 ## The code
 

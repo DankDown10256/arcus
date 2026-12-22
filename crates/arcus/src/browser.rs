@@ -15,7 +15,7 @@ use arcus_core::{
     model::{SidebarDocument, SidebarItem},
     paths::Paths,
     persistence::JsonFile,
-    session::{FLOATING_MARGIN, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, Session, SidebarMode, floating_sidebar_is_out},
+    session::{FLOATING_MARGIN, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, Session, SidebarMode, floating_sidebar_is_out, wants_gnome_keyring},
     settings::Settings,
     store::{Closed, Placement, Section, Store},
     typed_url, zoom,
@@ -44,6 +44,7 @@ const PAGE_CORNER: f32 = 6.;
 const FRAME: f32 = 10.;
 const WINDOW_CORNER: f32 = 12.;
 const SLIDE_TIME: Duration = Duration::from_millis(180);
+const SESSION_FILE: &str = "arcus-session.json";
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 const TOAST_TIME: Duration = Duration::from_secs(4);
 const AUTO_ARCHIVE_EVERY: Duration = Duration::from_secs(600);
@@ -79,6 +80,11 @@ pub struct Saved {
 }
 
 impl Saved {
+    /// Only looks, so it can run while another Arcus has the files.
+    pub fn wants_gnome_keyring(paths: &Paths) -> bool {
+        std::fs::read(paths.data.join(SESSION_FILE)).is_ok_and(|file| wants_gnome_keyring(&file))
+    }
+
     /// An error means a file is there but can't be read.
     pub fn read(paths: &Paths) -> io::Result<Self> {
         let now = Timestamp::now();
@@ -86,7 +92,7 @@ impl Saved {
             sidebar: JsonFile::new(&paths.data, "sidebar.json"),
             archive: JsonFile::new(&paths.data, "archive.json"),
             history: JsonFile::new(&paths.data, "history.json"),
-            session: JsonFile::new(&paths.data, "arcus-session.json"),
+            session: JsonFile::new(&paths.data, SESSION_FILE),
         };
         let settings: Settings = JsonFile::new(&paths.data, "settings.json").load()?.unwrap_or_default();
         let document = files.sidebar.load()?.unwrap_or_else(|| SidebarDocument::fresh(now));
@@ -789,6 +795,7 @@ impl Browser {
                     self.run_on_tab(action, id, window, cx);
                 }
             }
+            Action::GnomeKeyring => self.ask_gnome_keyring(window, cx),
             Action::Quit => {
                 self.closing(window, cx);
                 window.remove_window();
@@ -828,6 +835,37 @@ impl Browser {
             _ => return,
         }
         self.changed(window, cx);
+    }
+
+    fn ask_gnome_keyring(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let using = self.store.session().gnome_keyring;
+        let (title, detail, yes) = if using {
+            (
+                "Stop asking for GNOME Keyring?",
+                "Chromium will choose where its key goes, from the next start. If it chooses another place, sites will ask you to sign in again.",
+                "Stop Asking",
+            )
+        } else {
+            (
+                "Use GNOME Keyring?",
+                "It keeps the key that encrypts your cookies, from the next start. If the keyring is locked, it will ask for its password when Arcus starts.",
+                "Use Keyring",
+            )
+        };
+        let question = Question {
+            title: title.to_owned(),
+            detail: detail.to_owned(),
+            yes: yes.to_owned(),
+            no: Some("Cancel".to_owned()),
+            answer: Box::new(move |this, yes, _, cx| {
+                if yes {
+                    this.store.update_session(|session| session.gnome_keyring = !using);
+                    this.save_soon(cx);
+                    this.show_toast("Restart Arcus for the change to apply", cx);
+                }
+            }),
+        };
+        self.ask(question, window, cx);
     }
 
     fn ask_delete_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {

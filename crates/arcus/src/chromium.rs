@@ -120,7 +120,7 @@ pub fn ran_as_helper() -> Option<i32> {
     // Every CEF call after this one speaks the version this binding was made for.
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let arguments = args::Args::new();
-    let mut app = Process::new(None);
+    let mut app = Process::new(None, false);
     let code = execute_process(Some(arguments.as_main_args()), Some(&mut app), std::ptr::null_mut());
     (code >= 0).then_some(code)
 }
@@ -145,7 +145,9 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start(paths: &Paths) -> Start {
+    /// With `gnome_keyring`, the key that encrypts cookies is in GNOME Keyring, which asks for its password if it
+    /// is locked. Chromium only looks for the key as it starts.
+    pub fn start(paths: &Paths, gnome_keyring: bool) -> Start {
         let profiles = paths.data.join("Chromium");
         for folder in [&profiles, &paths.cache] {
             if let Err(error) = std::fs::create_dir_all(folder) {
@@ -169,7 +171,7 @@ impl Engine {
             ..Default::default()
         };
         let arguments = args::Args::new();
-        let mut app = Process::new(Some(Link { events: events.clone(), ready }));
+        let mut app = Process::new(Some(Link { events: events.clone(), ready }), gnome_keyring);
         if initialize(Some(arguments.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 0 {
             let relaunched = get_exit_code() == sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32;
             return if relaunched { Start::AlreadyRunning } else { Start::Failed };
@@ -575,9 +577,28 @@ struct Link {
 wrap_app! {
     struct Process {
         link: Option<Link>,
+        gnome_keyring: bool,
     }
 
     impl App {
+        fn on_before_command_line_processing(&self, _process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
+            // The helpers get their switches from the main process.
+            let Some(command_line) = command_line.filter(|_| self.link.is_some()) else { return };
+            // FedCM is the browser's own "Sign in with Google" dialog. It needs a Chrome window to show in, and
+            // without one Chromium crashes. With it off, sites use their sign-in popup.
+            for switch in ["disable-features", "disable-blink-features"] {
+                let switch = CefString::from(switch);
+                let others = owned(&command_line.switch_value(Some(&switch)));
+                let all = if others.is_empty() { "FedCm".to_owned() } else { format!("{others},FedCm") };
+                command_line.append_switch_with_value(Some(&switch), Some(&CefString::from(all.as_str())));
+            }
+            let switch = CefString::from("password-store");
+            // One given by hand wins.
+            if self.gnome_keyring && command_line.has_switch(Some(&switch)) == 0 {
+                command_line.append_switch_with_value(Some(&switch), Some(&CefString::from("gnome-libsecret")));
+            }
+        }
+
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             self.link.clone().map(MainProcess::new)
         }

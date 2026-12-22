@@ -24,6 +24,14 @@ pub struct Session {
     pub window_width: i32,
     pub window_height: i32,
     pub maximized: bool,
+    /// Chromium is told to keep its key in GNOME Keyring. Otherwise it picks a place by the desktop.
+    pub gnome_keyring: bool,
+}
+
+/// What the file says of the keyring, needed before Chromium starts. The rest of the file waits until Chromium
+/// has made sure that this is the only Arcus. No file, or a broken one, is a no.
+pub fn wants_gnome_keyring(file: &[u8]) -> bool {
+    serde_json::from_slice::<Session>(file).is_ok_and(|session| session.gnome_keyring)
 }
 
 impl Default for Session {
@@ -38,6 +46,7 @@ impl Default for Session {
             window_width: 1280,
             window_height: 820,
             maximized: false,
+            gnome_keyring: false,
         }
     }
 }
@@ -115,6 +124,15 @@ mod tests {
     fn a_session_from_before_the_hover_mode_loads_as_it_was() {
         let session: Session = serde_json::from_str(r#"{"sidebarVisible":false}"#).unwrap();
         assert_eq!(session.sidebar(), SidebarMode::Hidden);
+    }
+
+    #[test]
+    fn the_keyring_is_only_asked_for_when_the_file_says_so() {
+        let session = Session { gnome_keyring: true, ..Session::default() };
+        assert!(wants_gnome_keyring(&serde_json::to_vec(&session).unwrap()));
+        assert!(!wants_gnome_keyring(b"{}"));
+        assert!(!wants_gnome_keyring(b""));
+        assert!(!wants_gnome_keyring(b"{\"gnomeKeyring\": tr"));
     }
 
     #[test]
