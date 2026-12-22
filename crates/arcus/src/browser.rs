@@ -35,6 +35,7 @@ use crate::{
     favicons::Favicons,
     menu::Menu,
     page_view::PageView,
+    sidebar::moves_window,
     style::{Look, shadow},
     text_field::{Changed, TextField},
 };
@@ -1130,9 +1131,11 @@ impl Render for Browser {
                     .when(!(tiling.bottom || tiling.right), |window| window.rounded_br(corner))
                     .when(!tiling.is_tiled(), |window| window.shadow(shadow(1., FRAME / 2., 0.35)))
             })
-            // What is on the window isn't on its edge.
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // What is on the window isn't on its edge. Without an edge of ours the system has to hear of the press:
+            // on Windows it is what moves the window.
+            .when(tiling.is_some(), |window| {
+                window.on_mouse_move(|_, _, cx| cx.stop_propagation()).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<SidebarEdge>, _, cx| {
                 let left = if this.sidebar_out { FLOATING_MARGIN } else { 0. };
                 let width = ((event.event.position.x - event.bounds.left()).as_f32() - left) as i32;
@@ -1148,14 +1151,7 @@ impl Render for Browser {
             .when(sidebar, |content| content.child(self.render_sidebar_edge()))
             // With the sidebar away, the room above the page is what moves the window.
             .when(!sidebar && !bare, |content| {
-                content.child(div().absolute().top_0().left_0().right_0().h(px(PAGE_MARGIN)).on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, cx| {
-                    if event.click_count == 2 {
-                        window.zoom_window();
-                    } else {
-                        window.start_window_move();
-                    }
-                    cx.stop_propagation();
-                }))
+                content.child(moves_window(div()).absolute().top_0().left_0().right_0().h(px(PAGE_MARGIN)))
             })
             .when(floating, |content| content.child(self.render_floating_sidebar(window, cx)))
             .when(mode == SidebarMode::OnHover, |content| content.child(self.watch_mouse(cx)))

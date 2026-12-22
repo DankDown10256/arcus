@@ -23,17 +23,37 @@ pub fn flags(modifiers: &Modifiers) -> u32 {
 
 /// A press is a key event, then a character event when it types something.
 pub fn press(keystroke: &Keystroke, repeats: bool) -> Vec<KeyboardInputEvent> {
-    let mut down = event(keystroke, KeyEventType::RAWKEYDOWN);
-    if repeats {
-        down.modifiers |= REPEAT;
-    }
-    let mut events = vec![down];
+    let mut events = vec![down(keystroke, repeats)];
     if let Some(text) = text(keystroke) {
         let mut typed = event(keystroke, KeyEventType::CHAR);
         (typed.text, typed.unmodified_text) = (text, text);
         events.push(typed);
     }
     events
+}
+
+/// The key event of a press, without what it types.
+pub fn down(keystroke: &Keystroke, repeats: bool) -> KeyboardInputEvent {
+    let mut down = event(keystroke, KeyEventType::RAWKEYDOWN);
+    if repeats {
+        down.modifiers |= REPEAT;
+    }
+    down
+}
+
+/// The character event alone, for a system that says what was typed apart from the key.
+pub fn typed(typed: char) -> KeyboardInputEvent {
+    let keystroke = Keystroke { modifiers: Modifiers::default(), key: typed.to_lowercase().collect(), key_char: Some(typed.to_string()) };
+    let mut event = event(&keystroke, KeyEventType::CHAR);
+    let text = text(&keystroke).unwrap_or_default();
+    (event.text, event.unmodified_text) = (text, text);
+    event
+}
+
+/// Whether the key types a character, rather than being a shortcut or a key such as Enter.
+pub fn types(keystroke: &Keystroke) -> bool {
+    let modifiers = &keystroke.modifiers;
+    keystroke.key_char.is_some() && !(modifiers.control || modifiers.alt || modifiers.platform)
 }
 
 pub fn release(keystroke: &Keystroke) -> KeyboardInputEvent {

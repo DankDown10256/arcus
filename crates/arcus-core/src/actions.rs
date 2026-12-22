@@ -99,7 +99,8 @@ pub const ALL: &[ActionInfo] = &[
     info(Action::DeleteSpace, "deleteSpace", "Delete Space", &[], true),
     info(Action::NextSpace, "nextSpace", "Next Space", &["ctrl-alt-right"], false),
     info(Action::PreviousSpace, "previousSpace", "Previous Space", &["ctrl-alt-left"], false),
-    // Not a command of the Mac app, which has the Mac's keychain.
+    // Not a command of the Mac app, which has the Mac's keychain. Windows has its own place for the key too.
+    #[cfg(target_os = "linux")]
     info(Action::GnomeKeyring, "gnomeKeyring", "Use GNOME Keyring", &[], true),
     info(Action::Settings, "settings", "Settings", &["ctrl-,"], true),
     info(Action::Quit, "quit", "Quit", &["ctrl-q"], true),

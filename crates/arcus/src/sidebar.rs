@@ -14,8 +14,8 @@ use arcus_core::{
     typed_url,
 };
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Decorations, FontWeight, MouseButton, MouseDownEvent, SharedString, Transformation, Window,
-    WindowButton, div, img, percentage, prelude::*, px,
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Transformation, Window,
+    WindowButton, WindowControlArea, div, img, percentage, prelude::*, px,
 };
 
 use crate::{
@@ -31,6 +31,21 @@ const MARGIN: f32 = 8.;
 #[derive(Clone)]
 pub struct DraggedItem(Id);
 
+/// Makes an element move the window, as a title bar does.
+pub fn moves_window(element: Div) -> Div {
+    if cfg!(target_os = "windows") {
+        // Windows does the rest, double click and right click included.
+        return element.window_control_area(WindowControlArea::Drag);
+    }
+    element.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+        if event.click_count == 2 {
+            window.zoom_window();
+        } else {
+            window.start_window_move();
+        }
+    })
+}
+
 impl Browser {
     pub fn icon_button(
         &self,
@@ -40,6 +55,13 @@ impl Browser {
         cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<gpui::Div> {
+        self.button_face(id, name, tooltip)
+            // A press on a button isn't one on what lies under it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| run(this, window, cx)))
+    }
+
+    fn button_face(&self, id: impl Into<gpui::ElementId>, name: &'static str, tooltip: &'static str) -> gpui::Stateful<gpui::Div> {
         let (look, tooltip) = (self.look, t(tooltip));
         div()
             .id(id)
@@ -50,15 +72,15 @@ impl Browser {
             .justify_center()
             .rounded(px(7.))
             .hover(move |style| style.bg(look.ink(0.08)))
-            // A press on a button isn't one on what lies under it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| run(this, window, cx)))
             .tooltip(move |_, cx| cx.new(|_| Tag { text: tooltip.into(), look }).into())
             .child(icon(name).text_color(look.ink(0.6)))
     }
 
     fn action_button(&self, name: &'static str, tooltip: &'static str, action: Action, enabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        self.icon_button(name, name, tooltip, cx, move |this, window, cx| this.run(action, window, cx)).when(!enabled, |button| button.opacity(0.4))
+        self.icon_button(name, name, tooltip, cx, move |this, window, cx| this.run(action, window, cx))
+            .when(!enabled, |button| button.opacity(0.4))
+            // Windows would take a press here for one on the title bar around it.
+            .when(cfg!(target_os = "windows"), |button| button.occlude())
     }
 
     pub fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -83,7 +105,8 @@ impl Browser {
 
     /// The desktop decides which side its window buttons are on.
     fn render_top(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ours = matches!(window.window_decorations(), Decorations::Client { .. });
+        // Windows keeps the frame but leaves the title bar to Arcus, buttons included.
+        let ours = cfg!(target_os = "windows") || matches!(window.window_decorations(), Decorations::Client { .. });
         let layout = cx.button_layout().filter(|_| ours);
         let (left, right) = match layout {
             Some(layout) => (layout.left, layout.right),
@@ -94,17 +117,10 @@ impl Browser {
         let right: Vec<_> = right.into_iter().flatten().map(|button| self.window_button(button, window, cx)).collect();
         let loaded = self.selected_loaded();
         let toggle = if self.store.session().sidebar() == SidebarMode::Shown { "Hide Sidebar" } else { "Keep Sidebar Open" };
-        div()
+        moves_window(div())
             .flex()
             .items_center()
             .gap(px(2.))
-            .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
-                if event.click_count == 2 {
-                    window.zoom_window();
-                } else {
-                    window.start_window_move();
-                }
-            })
             .on_mouse_down(MouseButton::Right, |event: &MouseDownEvent, window, _| window.show_window_menu(event.position))
             .children(left)
             .child(self.action_button("sidebar", toggle, Action::ToggleSidebar, true, cx))
@@ -116,6 +132,16 @@ impl Browser {
     }
 
     fn window_button(&self, button: WindowButton, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if cfg!(target_os = "windows") {
+            // Windows presses these itself once it knows where they are. That is also how it offers its layouts
+            // over Maximize.
+            let (id, name, tooltip, area) = match button {
+                WindowButton::Minimize => ("window-minimize", "minimize", "Minimize", WindowControlArea::Min),
+                WindowButton::Maximize => ("window-maximize", "maximize", "Maximize", WindowControlArea::Max),
+                WindowButton::Close => ("window-close", "close", "Close", WindowControlArea::Close),
+            };
+            return self.button_face(id, name, tooltip).occlude().window_control_area(area).into_any_element();
+        }
         let can = window.window_controls();
         match button {
             WindowButton::Minimize if can.minimize => {

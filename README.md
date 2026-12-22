@@ -1,9 +1,13 @@
 # Arcus
 
-A web browser for Linux with its tabs in a sidebar, sorted into spaces. If you used Arc, you know the idea.
+A web browser for Linux and Windows with its tabs in a sidebar, sorted into spaces. If you used Arc, you know the
+idea.
 
 Arcus is a Rust port of [Cra](https://github.com/crabrowser/cra), which does this on the Mac. The interface is
-drawn with [GPUI](https://www.gpui.rs) and the pages are rendered by Chromium. Windows should come later.
+drawn with [GPUI](https://www.gpui.rs) and the pages are rendered by Chromium.
+
+**Windows support is experimental, and Chromium's sandbox is off there.** A malicious page that gets through a flaw
+in Chromium would have the same access to your computer as you do. Only open sites you trust with it for now.
 
 It is an early version. Expect bugs, and don't make it your main browser yet.
 
@@ -14,14 +18,15 @@ It is an early version. Expect bugs, and don't make it your main browser yet.
 - A command bar for addresses, searches, open tabs, history and commands
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
 - Find in page, zoom, downloads, site permissions, developer tools
-- GNOME Keyring support, to keep the key that encrypts your cookies
+- GNOME Keyring support on Linux, to keep the key that encrypts your cookies
 - Settings in a tab of their own: light or dark, search engine, language, and each space's name, emoji and colors.
   Type `arcus::settings` in the command bar
 - English and French
 
 ## Install
 
-There are no ready-made packages yet, so this builds Arcus on your machine. You need Linux and Rust 1.95 or later.
+There are no ready-made packages yet, so this builds Arcus on your machine. You need Linux or Windows, and Rust 1.95
+or later.
 
 ```sh
 git clone https://github.com/dankdown10256/arcus
@@ -42,6 +47,43 @@ cargo xtask install
 
 To remove it, run `cargo xtask uninstall`. Your tabs and settings stay in `~/.local/share/arcus`, and the Chromium
 download in `~/.local/share/cef`. Delete those folders yourself if you don't want them anymore.
+
+### On Windows
+
+The commands are the same. You also need the Visual Studio Build Tools with "Desktop development with C++", CMake
+and Ninja, and Rust's `x86_64-pc-windows-msvc` toolchain. Run them from the "x64 Native Tools Command Prompt", so
+that the build finds the compiler.
+
+| | |
+|---|---|
+| Arcus | `%LOCALAPPDATA%\Programs\Arcus`, with a shortcut in the Start menu |
+| Chromium download | `%LOCALAPPDATA%\cef` |
+| Your tabs and settings | `%APPDATA%\arcus` |
+| Log | `%LOCALAPPDATA%\arcus` |
+
+### Make the Windows installer from Linux
+
+```sh
+cargo xtask windows installer
+```
+
+This makes `target/Arcus-Setup.exe`, a single file that installs Arcus on 64-bit Windows 10 or 11 without
+administrator rights. It is removed from Windows' settings like any other app.
+
+You need clang, lld, LLVM, CMake, Ninja, Wine, curl and unzip, plus Rust's Windows target and cargo-xwin. On Arch:
+
+```sh
+sudo pacman -S --needed clang lld llvm cmake ninja wine curl unzip
+rustup target add x86_64-pc-windows-msvc
+cargo install cargo-xwin
+```
+
+The first time, it also downloads Chromium for Windows, Microsoft's Windows SDK and
+[NSIS](https://nsis.sourceforge.io), which makes the installer. Those tools and the compiled shaders are kept in
+`~/.cache/arcus-win`, and the SDK's libraries in `~/.cache/cargo-xwin`.
+
+The installer isn't signed, so Windows shows a warning when it is opened: choose "More info", then "Run anyway".
+Arcus itself doesn't run in Wine, so try it on a real Windows.
 
 ## Run it without installing
 
@@ -84,13 +126,15 @@ The rest are in `arcus::settings/shortcuts`.
 - Copying images out of a page. Text works
 - HTTP sign-in dialogs and `prompt()`
 - The browser's own "Sign in with Google" dialog (FedCM). It is off, and sites use their popup
+- On Windows: Chromium's sandbox, an icon, and being offered as the default browser
 
 Chromium paints each page into memory and Arcus copies it to the screen, so large videos cost more than in a
 regular browser.
 
 ## Your data
 
-Everything is in `~/.local/share/arcus`, Chromium's profiles included. Its log is in `~/.cache/arcus`.
+Everything is in `~/.local/share/arcus`, Chromium's profiles included. Its log is in `~/.cache/arcus`. For Windows,
+see [the table above](#on-windows).
 
 The sidebar, archive, history and settings files use Cra's format. To bring your sidebar over from a Mac, quit
 Arcus and copy `sidebar.json` there.
@@ -114,7 +158,7 @@ cargo test -p arcus-core
 ```
 
 `crates/arcus` is the app. Start with `browser.rs` for the window and the commands, and `chromium.rs` for the
-engine. `xtask` is the installer.
+engine. `xtask` installs Arcus and makes the Windows installer.
 
 ## Credits
 

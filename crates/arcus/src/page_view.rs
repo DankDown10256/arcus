@@ -248,6 +248,12 @@ impl PageView {
         };
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
+        // Windows says what a key typed apart from the key, in `replace_text_in_range`. Dead keys and AltGr, which
+        // counts as Ctrl+Alt there, only work that way, and only when the key isn't stopped here.
+        if cfg!(target_os = "windows") && (event.prefer_character_input || keys::types(keystroke)) {
+            page.press_key(keystroke, event.is_held);
+            return;
+        }
         // Handled here, or the same key would come back as typed text.
         cx.stop_propagation();
         if keystroke.key == "escape" && self.fullscreen {
@@ -353,7 +359,12 @@ impl EntityInputHandler for PageView {
         _: &mut Context<Self>,
     ) {
         if let Some(page) = &self.page {
-            if !text.is_empty() {
+            let mut letters = text.chars();
+            let single = letters.next().filter(|_| letters.next().is_none());
+            // The other half of a key press on Windows, see `key_down`.
+            if let Some(typed) = single.filter(|_| cfg!(target_os = "windows") && self.composing.is_empty()) {
+                page.type_char(typed);
+            } else if !text.is_empty() {
                 page.insert_text(text);
             } else if !self.composing.is_empty() {
                 page.compose("");

@@ -364,12 +364,14 @@ impl Browser {
             count => t_with("{} pages, kept on this computer.", &count.to_string()),
         };
         let clear = self.text_button("clear-history", "Clear History…", cx, |this, window, cx| this.ask_clear_history(window, cx));
-        div().child(row(look, t("Browsing history").into(), pages.into(), clear)).child(setting(
-            look,
-            "Use GNOME Keyring",
-            "Keeps the key that encrypts your cookies. Applies after a restart.",
-            self.switch("keyring", self.store.session().gnome_keyring, cx, |this, window, cx| this.ask_gnome_keyring(window, cx)),
-        ))
+        div().child(row(look, t("Browsing history").into(), pages.into(), clear)).when(cfg!(target_os = "linux"), |page| {
+            page.child(setting(
+                look,
+                "Use GNOME Keyring",
+                "Keeps the key that encrypts your cookies. Applies after a restart.",
+                self.switch("keyring", self.store.session().gnome_keyring, cx, |this, window, cx| this.ask_gnome_keyring(window, cx)),
+            ))
+        })
     }
 
     fn render_shortcuts(&self) -> Div {
@@ -399,7 +401,7 @@ impl Browser {
             .chain([("Your data", self.data_folder.display().to_string()), ("License", "MIT".to_owned())])
             .map(|(name, value)| line(look).child(div().w(px(130.)).flex_none().text_color(look.ink(0.5)).child(t(name))).child(div().flex_1().min_w_0().child(SharedString::from(value))));
         div()
-            .child(div().pb(px(14.)).text_color(look.ink(0.6)).child(t("A browser with its tabs in a sidebar, for Linux.")))
+            .child(div().pb(px(14.)).text_color(look.ink(0.6)).child(t("A browser with its tabs in a sidebar, for Linux and Windows.")))
             .children(lines)
             .child(
                 div()

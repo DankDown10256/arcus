@@ -1,9 +1,6 @@
 //! The interface's language. The texts are written in English in the code, and `t` gives the one to show.
 
-use std::{
-    env,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 
@@ -59,8 +56,22 @@ fn tag_of(locale: &str) -> String {
 }
 
 /// The locale programs should speak, by the usual variables.
+#[cfg(not(windows))]
 pub fn system_locale() -> String {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(|name| env::var(name).ok().filter(|value| !value.is_empty())).unwrap_or_default()
+    ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty())).unwrap_or_default()
+}
+
+/// The language Windows itself is shown in, such as "fr-FR".
+#[cfg(windows)]
+pub fn system_locale() -> String {
+    use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
+
+    // LOCALE_NAME_MAX_LENGTH, the zero at the end included.
+    let mut name = [0u16; 85];
+    // SAFETY: the buffer is as long as it is said to be, and only written to during the call.
+    let length = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage().into(), name.as_mut_ptr(), name.len() as i32, 0) };
+    // The length counts the zero. None at all is a failure.
+    String::from_utf16_lossy(&name[..(length.max(1) - 1) as usize])
 }
 
 /// What websites are asked for, best first. English comes last: more sites have it than any other.
@@ -294,7 +305,7 @@ fn french(text: &str) -> Option<&'static str> {
         "Keeps the key that encrypts your cookies. Applies after a restart." => "Garde la clé qui chiffre vos cookies. S'applique après un redémarrage.",
         "Go to a tab" => "Aller à un onglet",
         "Go to a space" => "Aller à un espace",
-        "A browser with its tabs in a sidebar, for Linux." => "Un navigateur avec ses onglets dans une barre latérale, pour Linux.",
+        "A browser with its tabs in a sidebar, for Linux and Windows." => "Un navigateur avec ses onglets dans une barre latérale, pour Linux et Windows.",
         "Version" => "Version",
         "Your data" => "Vos données",
         "License" => "Licence",

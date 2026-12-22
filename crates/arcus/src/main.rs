@@ -1,3 +1,6 @@
+// Without this Windows opens a console beside the window. A debug build keeps it, for the messages.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod assets;
 mod bars;
 mod browser;
@@ -92,8 +95,8 @@ fn window_options(session: &Session, cx: &mut App) -> WindowOptions {
         titlebar: Some(TitlebarOptions { title: Some("Arcus".into()), appears_transparent: true, traffic_light_position: None }),
         app_id: Some("arcus".to_owned()),
         window_min_size: Some(size(px(SIDEBAR_MIN_WIDTH as f32 + 320.), px(360.))),
-        // Transparent around the window, for its shadow.
-        window_background: WindowBackgroundAppearance::Transparent,
+        // Transparent around the window, for its shadow. Windows draws that one itself.
+        window_background: if cfg!(target_os = "windows") { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Transparent },
         window_decorations: Some(WindowDecorations::Client),
         ..Default::default()
     }
