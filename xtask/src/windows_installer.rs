@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use crate::{Result, remove_folder, use_chromium, windows_program};
+use crate::{Result, icon, remove_folder, use_chromium, windows_program};
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 
@@ -60,12 +60,15 @@ pub fn make(root: &Path) -> Result {
 
     let nsis = cache.join("nsis");
     unpack(&NSIS, &[], &nsis)?;
+    let icon = root.join("target/arcus.ico");
+    fs::write(&icon, icon::ico())?;
     let setup = root.join("target/Arcus-Setup.exe");
     println!("Packing {}. This takes a few minutes.", setup.display());
     let packed = wine(&cache, &nsis.join("nsis-3.11/makensis.exe"))
         .args(["/V2", "/INPUTCHARSET", "UTF8"])
         .arg(format!("/DVERSION={}", env!("CARGO_PKG_VERSION")))
         .arg(format!("/DBUILD={}", windows_path(&built)))
+        .arg(format!("/DICON={}", windows_path(&icon)))
         .arg(format!("/DOUTPUT={}", windows_path(&setup)))
         .arg(windows_path(&root.join("data/arcus.nsi")))
         .status()?;

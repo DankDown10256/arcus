@@ -1,5 +1,5 @@
 ; Arcus-Setup.exe, which `cargo xtask windows installer` makes. Installs Arcus for this user, without administrator
-; rights. Takes /DVERSION, /DBUILD (the release folder) and /DOUTPUT.
+; rights. Takes /DVERSION, /DBUILD (the release folder), /DICON and /DOUTPUT.
 Unicode true
 SetCompressor /SOLID lzma
 !include MUI2.nsh
@@ -11,6 +11,8 @@ InstallDir "$LOCALAPPDATA\Programs\Arcus"
 RequestExecutionLevel user
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Arcus"
 
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
 !define MUI_WELCOMEPAGE_TEXT "$(WELCOME)"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\arcus.exe"
 !insertmacro MUI_PAGE_WELCOME
@@ -62,6 +64,7 @@ Section
   CreateShortcut "$SMPROGRAMS\Arcus.lnk" "$INSTDIR\arcus.exe"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Arcus"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\arcus.exe"
   WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1

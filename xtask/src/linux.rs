@@ -43,6 +43,7 @@ pub fn make_archive(root: &Path) -> Result {
     fs::copy(built.join("CREDITS.html"), app.join("CREDITS.html"))?;
     fs::copy(root.join("LICENSE"), app.join("LICENSE"))?;
     fs::copy(root.join("data/arcus.desktop"), app.join("arcus.desktop"))?;
+    fs::copy(root.join("data/arcus.svg"), app.join("arcus.svg"))?;
 
     let archive = root.join(format!("target/arcus-linux-{}.tar.xz", env::consts::ARCH));
     println!("Packing {}", archive.display());
@@ -69,6 +70,8 @@ pub struct Shortcuts {
     /// The link that makes `arcus` a command.
     command: PathBuf,
     desktop_entry: PathBuf,
+    /// Where the desktop looks for the icon that the entry names.
+    icon: PathBuf,
 }
 
 impl Shortcuts {
@@ -79,6 +82,7 @@ impl Shortcuts {
             program,
             command: dirs::executable_dir().unwrap_or_else(|| home.join(".local/bin")).join("arcus"),
             desktop_entry: data.join("applications/arcus.desktop"),
+            icon: data.join("icons/hicolor/scalable/apps/arcus.svg"),
         })
     }
 
@@ -104,6 +108,8 @@ impl Shortcuts {
             create_parent(&self.command)?;
             std::os::unix::fs::symlink(&self.program, &self.command)?;
         }
+        create_parent(&self.icon)?;
+        fs::copy(root.join("data/arcus.svg"), &self.icon)?;
         create_parent(&self.desktop_entry)?;
         fs::write(&self.desktop_entry, self.entry(root)?)?;
         self.refresh_applications();
@@ -121,6 +127,9 @@ impl Shortcuts {
     pub fn remove(&self) -> Result {
         if self.command_is_ours() {
             fs::remove_file(&self.command)?;
+        }
+        if self.icon.exists() {
+            fs::remove_file(&self.icon)?;
         }
         if self.desktop_entry.exists() {
             fs::remove_file(&self.desktop_entry)?;

@@ -10,6 +10,7 @@ use std::{
 };
 
 mod chromium;
+mod icon;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod system;

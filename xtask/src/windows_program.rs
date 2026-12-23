@@ -3,7 +3,7 @@
 
 use std::{fs, path::Path, process::Command};
 
-use crate::Result;
+use crate::{Result, icon};
 
 /// Arcus's code as that library. What is for the linker comes last, see `delay_libraries`.
 pub const BUILD: [&str; 7] = ["rustc", "--release", "--package", "arcus", "--lib", "--crate-type", "cdylib"];
@@ -51,6 +51,7 @@ pub fn delay_libraries(cargo: &mut Command) {
 pub fn make(built: &Path) -> Result {
     let mut program = fs::read(built.join("bootstrap.exe"))?;
     set_stack(&mut program).ok_or("CEF's bootstrap.exe isn't a 64-bit Windows program")?;
+    icon::set(&mut program).ok_or("couldn't put Arcus's icon in CEF's bootstrap.exe")?;
     let to = built.join("arcus.exe");
     // Not written over: Cargo may have the same file under another name.
     if to.exists() {

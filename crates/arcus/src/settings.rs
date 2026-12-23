@@ -1,6 +1,10 @@
 //! `arcus::settings`: a tab like the others, with this drawn where its page would be.
 
-use std::{fs, path::PathBuf, sync::LazyLock};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
 
 use arcus_core::{
     Id, Timestamp, actions,
@@ -15,7 +19,10 @@ use arcus_core::{
     store::Placement,
     theme::SpaceTheme,
 };
-use gpui::{AnyElement, ClickEvent, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, Entity, Focusable, FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton, PathPromptOptions, SharedString, Stateful, Window, div, img,
+    prelude::*, px,
+};
 
 use crate::{
     browser::{Browser, is_dark},
@@ -28,6 +35,8 @@ use crate::{
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
+
+static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg, include_bytes!("../../../data/arcus.svg").to_vec())));
 
 /// Looked for once, when the settings are first shown.
 static OTHER_BROWSERS: LazyLock<Vec<Source>> = LazyLock::new(bookmarks::sources);
@@ -458,7 +467,15 @@ impl Browser {
             .chain([("Your data", self.data_folder.display().to_string()), ("License", "MIT".to_owned())])
             .map(|(name, value)| line(look).child(div().w(px(130.)).flex_none().text_color(look.ink(0.5)).child(t(name))).child(div().flex_1().min_w_0().child(SharedString::from(value))));
         div()
-            .child(div().pb(px(14.)).text_color(look.ink(0.6)).child(t("A browser with its tabs in a sidebar, for Linux and Windows.")))
+            .child(
+                div()
+                    .pb(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(img(LOGO.clone()).size(px(56.)).flex_none())
+                    .child(div().flex_1().min_w_0().text_color(look.ink(0.6)).child(t("A browser with its tabs in a sidebar, for Linux and Windows."))),
+            )
             .children(lines)
             .child(
                 div()

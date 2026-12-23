@@ -1,3 +1,5 @@
+<img src="data/arcus.svg" width="96" height="96" alt="Arcus logo: a narrow arch beside a wide one">
+
 # Arcus
 
 A web browser for Linux and Windows with its tabs in a sidebar, sorted into spaces. If you used Arc, you know the
@@ -39,10 +41,11 @@ anyway".
 On Linux, the archive needs a recent system: each release says which glibc. To install it for your user:
 
 ```sh
-mkdir -p ~/.local/lib ~/.local/bin ~/.local/share/applications
+mkdir -p ~/.local/lib ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
 rm -rf ~/.local/lib/arcus
 tar -xf arcus-linux-x86_64.tar.xz -C ~/.local/lib
 ln -sf ~/.local/lib/arcus/arcus ~/.local/bin/arcus
+cp ~/.local/lib/arcus/arcus.svg ~/.local/share/icons/hicolor/scalable/apps/
 sed "s|^Exec=arcus|Exec=$HOME/.local/lib/arcus/arcus|" ~/.local/lib/arcus/arcus.desktop > ~/.local/share/applications/arcus.desktop
 ```
 

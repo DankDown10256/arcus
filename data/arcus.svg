@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 100 100">
+  <!-- xtask/src/icon.rs draws the same shapes for Windows. Change both. -->
+  <rect width="100" height="100" rx="22" fill="#F8D558"/>
+  <path fill="#1E1F24" d="M22 76V31a7 7 0 0 1 14 0V76ZM42 76V42a18 18 0 0 1 36 0V76Z"/>
+</svg>
