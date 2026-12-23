@@ -20,6 +20,7 @@ It is an early version. Expect bugs, and don't make it your main browser yet.
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
 - An icon on the tabs that play sound, to mute them in one click. Clear leaves them open
 - Find in page, zoom, site permissions, developer tools
+- Copy or save an image with a right click
 - A list of your downloads, to follow, pause, cancel or open them
 - Your history by day, with a search
 - GNOME Keyring support on Linux, to keep the key that encrypts your cookies
@@ -164,7 +165,6 @@ The rest are in `arcus::settings/shortcuts`.
 
 - Chrome extensions, ad blocking, and Widevine, so no Netflix or Spotify
 - Split view, importing from other browsers, sync, changing the shortcuts
-- Copying images out of a page. Text works
 - HTTP sign-in dialogs and `prompt()`
 - The browser's own "Sign in with Google" dialog (FedCM). It is off, and sites use their popup
 - On Windows: Chromium's sandbox, an icon, and being offered as the default browser

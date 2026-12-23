@@ -64,6 +64,8 @@ pub enum PageEvent {
     Ask(Ask),
     PickFiles(FilePick),
     Menu(PageMenu),
+    /// What `Page::copy_image` asked for. None when Chromium couldn't read it.
+    Image(Option<CopiedImage>),
     Cursor(CursorStyle),
     Fullscreen(bool),
     /// It started playing sound, or has been silent for two seconds. A muted page still counts as playing.
@@ -100,8 +102,17 @@ pub struct PageMenu {
     pub x: f32,
     pub y: f32,
     pub link: Option<String>,
+    /// The address of the image under the mouse.
+    pub image: Option<String>,
     pub selection: String,
     pub editable: bool,
+}
+
+/// Four bytes a pixel: red, green, blue, and how opaque it is.
+pub struct CopiedImage {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
 }
 
 pub enum Start {
@@ -491,6 +502,13 @@ impl Page {
     pub fn download(&self, url: &str) {
         if let Some(host) = self.0.host() {
             host.start_download(Some(&CefString::from(url)));
+        }
+    }
+
+    /// Reads the image at the address, usually from the cache, and sends it back as `PageEvent::Image`.
+    pub fn copy_image(&self, url: &str) {
+        if let Some(host) = self.0.host() {
+            host.download_image(Some(&CefString::from(url)), 0, 0, 0, Some(&mut ImageCopy::new(self.0.clone())));
         }
     }
 
@@ -1071,6 +1089,27 @@ wrap_download_image_callback! {
     }
 }
 
+wrap_download_image_callback! {
+    struct ImageCopy {
+        page: Arc<Shared>,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(&self, _url: Option<&CefString>, _http_status_code: i32, image: Option<&mut Image>) {
+            self.page.send(PageEvent::Image(image.and_then(|image| read_image(image))));
+        }
+    }
+}
+
+fn read_image(image: &Image) -> Option<CopiedImage> {
+    let (mut width, mut height) = (0, 0);
+    let data = image.as_bitmap(1.0, ColorType::RGBA_8888, AlphaType::POSTMULTIPLIED, Some(&mut width), Some(&mut height))?;
+    let mut pixels = vec![0; data.size()];
+    data.data(Some(&mut pixels), 0);
+    let (width, height) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+    (!pixels.is_empty() && pixels.len() == width * height * 4).then_some(CopiedImage { width, height, pixels })
+}
+
 wrap_request_handler! {
     struct PageRequests {
         page: Arc<Shared>,
@@ -1302,7 +1341,9 @@ wrap_context_menu_handler! {
     impl ContextMenuHandler {
         fn run_context_menu(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, params: Option<&mut ContextMenuParams>, _model: Option<&mut MenuModel>, callback: Option<&mut RunContextMenuCallback>) -> i32 {
             if let Some(params) = params {
+                let is_image = params.media_type() == ContextMenuMediaType::IMAGE && params.has_image_contents() != 0;
                 self.page.send(PageEvent::Menu(PageMenu {
+                    image: Some(owned(&params.source_url())).filter(|url| is_image && !url.is_empty()),
                     x: params.xcoord() as f32,
                     y: params.ycoord() as f32,
                     link: Some(owned(&params.link_url())).filter(|url| !url.is_empty()),

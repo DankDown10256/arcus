@@ -32,7 +32,8 @@ use gpui::{
 
 use crate::{
     bars::{CommandBar, Mode, Naming},
-    chromium::{Engine, Event, FilePick, Page, PageEvent, PageId},
+    chromium::{CopiedImage, Engine, Event, FilePick, Page, PageEvent, PageId},
+    clipboard,
     downloads::DownloadsPanel,
     favicons::Favicons,
     menu::Menu,
@@ -481,6 +482,15 @@ impl Browser {
         self.show_toast(t(said), cx);
     }
 
+    fn keep_image(&mut self, image: Option<CopiedImage>, cx: &mut Context<Self>) {
+        let copying = cx.background_executor().spawn(async move { image.is_some_and(clipboard::copy_image) });
+        cx.spawn(async move |this, cx| {
+            let said = if copying.await { "Copied the image" } else { "The image couldn't be copied" };
+            let _ = this.update(cx, |this, cx| this.show_toast(t(said), cx));
+        })
+        .detach();
+    }
+
     // Pages
 
     pub fn selected_loaded(&self) -> Option<&LoadedPage> {
@@ -661,6 +671,7 @@ impl Browser {
                     self.show_page_menu(id, menu, cx);
                 }
             }
+            PageEvent::Image(image) => self.keep_image(image, cx),
             PageEvent::Cursor(cursor) => {
                 if is_selected {
                     self.page_view.update(cx, |view, cx| {

@@ -22,6 +22,8 @@ pub enum Command {
     DeleteFolder(Id),
     OpenLink { from: Id, url: String },
     CopyText(String),
+    CopyImage(String),
+    SaveImage(String),
     Search(String),
     Copy,
     Cut,
@@ -87,6 +89,15 @@ impl Browser {
             entries.push(item("Copy Link", Command::CopyText(url)));
             entries.push(Entry::Line);
         }
+        if let Some(url) = menu.image {
+            entries.push(item("Copy Image", Command::CopyImage(url.clone())));
+            entries.push(item("Save Image", Command::SaveImage(url.clone())));
+            // These two hold the image itself or only mean something to the page.
+            if !url.starts_with("data:") && !url.starts_with("blob:") {
+                entries.push(item("Copy Image Address", Command::CopyText(url)));
+            }
+            entries.push(Entry::Line);
+        }
         let selection = menu.selection.trim().to_owned();
         if !selection.is_empty() {
             if menu.editable {
@@ -136,6 +147,16 @@ impl Browser {
             Command::DeleteFolder(id) => self.delete_folder(id, window, cx),
             Command::OpenLink { from, url } => self.open_from(from, &url, true, window, cx),
             Command::CopyText(text) => self.copy_text(text, "Copied the link", cx),
+            Command::CopyImage(url) => {
+                if let Some(page) = self.selected_page() {
+                    page.copy_image(&url);
+                }
+            }
+            Command::SaveImage(url) => {
+                if let Some(page) = self.selected_page() {
+                    page.download(&url);
+                }
+            }
             Command::Search(text) => {
                 let url = self.settings.search_engine.search_url(&text);
                 self.open_url(&url, window, cx);
