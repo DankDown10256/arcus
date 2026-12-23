@@ -177,6 +177,7 @@ impl Browser {
             SettingsPage::General => self.render_general(cx),
             SettingsPage::Appearance => self.render_appearance(window, cx),
             SettingsPage::Spaces => self.render_space_settings(window, cx),
+            SettingsPage::Extensions => self.render_extension_settings(cx),
             SettingsPage::Privacy => self.render_privacy(cx),
             SettingsPage::Shortcuts => self.render_shortcuts(),
             SettingsPage::About => self.render_about(cx),
@@ -502,7 +503,7 @@ impl Browser {
         div().flex().flex_wrap().justify_end().gap(px(2.)).children(options)
     }
 
-    fn switch(&self, id: &'static str, on: bool, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+    pub fn switch(&self, id: impl Into<gpui::ElementId>, on: bool, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
         let look = self.look;
         div()
             .id(id)

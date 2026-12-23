@@ -50,19 +50,21 @@ pub enum SettingsPage {
     General,
     Appearance,
     Spaces,
+    Extensions,
     Privacy,
     Shortcuts,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 6] = [Self::General, Self::Appearance, Self::Spaces, Self::Privacy, Self::Shortcuts, Self::About];
+    pub const ALL: [SettingsPage; 7] = [Self::General, Self::Appearance, Self::Spaces, Self::Extensions, Self::Privacy, Self::Shortcuts, Self::About];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Spaces => "Spaces",
+            Self::Extensions => "Extensions",
             Self::Privacy => "Privacy",
             Self::Shortcuts => "Shortcuts",
             Self::About => "About",
@@ -74,6 +76,7 @@ impl SettingsPage {
             Self::General => "settings",
             Self::Appearance => "settings/appearance",
             Self::Spaces => "settings/spaces",
+            Self::Extensions => "settings/extensions",
             Self::Privacy => "settings/privacy",
             Self::Shortcuts => "settings/shortcuts",
             Self::About => "settings/about",

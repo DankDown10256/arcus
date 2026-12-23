@@ -4,6 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -12,6 +13,7 @@ use arcus_core::{
     actions::Action,
     close_successor::PinnedClose,
     downloads::Downloads,
+    extensions::{self, Extensions},
     history::{self, History},
     internal::{InternalPage, SettingsPage},
     language::{self, Language, t, t_with},
@@ -25,14 +27,14 @@ use arcus_core::{
 };
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
-    Animation, AnimationExt, ClipboardItem, Context, CursorStyle, Decorations, DispatchPhase, DragMoveEvent, Empty, Entity, FocusHandle, HitboxBehavior, MouseButton,
+    Animation, AnimationExt, ClipboardItem, Context, CursorStyle, Decorations, DispatchPhase, DragMoveEvent, Empty, Entity, FocusHandle, HitboxBehavior, Image, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, ResizeEdge, SharedString, Size, Subscription, Task, Window,
     WindowAppearance, WindowBounds, canvas, div, ease_out_quint, prelude::*, px,
 };
 
 use crate::{
     bars::{CommandBar, Mode, Naming},
-    chromium::{CopiedImage, Engine, Event, FilePick, Page, PageEvent, PageId},
+    chromium::{self, CopiedImage, Engine, Event, FilePick, Page, PageEvent, PageId},
     clipboard,
     downloads::DownloadsPanel,
     favicons::Favicons,
@@ -53,6 +55,7 @@ const WINDOW_CORNER: f32 = 12.;
 const SLIDE_TIME: Duration = Duration::from_millis(180);
 const SESSION_FILE: &str = "arcus-session.json";
 const SETTINGS_FILE: &str = "settings.json";
+const EXTENSIONS_FILE: &str = "extensions.json";
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 const TOAST_TIME: Duration = Duration::from_secs(4);
 const AUTO_ARCHIVE_EVERY: Duration = Duration::from_secs(600);
@@ -76,6 +79,7 @@ struct Files {
     archive: JsonFile,
     history: JsonFile,
     downloads: JsonFile,
+    extensions: JsonFile,
     session: JsonFile,
     settings: JsonFile,
 }
@@ -85,6 +89,7 @@ pub struct Saved {
     store: Store,
     history: History,
     downloads: Downloads,
+    extensions: Extensions,
     settings_file: SettingsFile,
     files: Files,
     favicons: Favicons,
@@ -95,6 +100,12 @@ impl Saved {
     /// Like `wants_gnome_keyring`, for what Chromium has to know as it starts.
     pub fn wanted_language(paths: &Paths) -> Language {
         std::fs::read(paths.data.join(SETTINGS_FILE)).map(|file| wanted_language(&file)).unwrap_or_default()
+    }
+
+    /// The folders of the extensions Chromium is to load. It only looks, too.
+    pub fn wanted_extensions(paths: &Paths) -> Vec<PathBuf> {
+        let items = std::fs::read(paths.data.join(EXTENSIONS_FILE)).map(|file| extensions::read(&file)).unwrap_or_default();
+        Extensions::new(items, &paths.data).folders()
     }
 
     /// Only looks, so it can run while another Arcus has the files.
@@ -110,6 +121,7 @@ impl Saved {
             archive: JsonFile::new(&paths.data, "archive.json"),
             history: JsonFile::new(&paths.data, "history.json"),
             downloads: JsonFile::new(&paths.data, "downloads.json"),
+            extensions: JsonFile::new(&paths.data, EXTENSIONS_FILE),
             session: JsonFile::new(&paths.data, SESSION_FILE),
             settings: JsonFile::new(&paths.data, SETTINGS_FILE),
         };
@@ -119,8 +131,10 @@ impl Saved {
             Store::new(document, files.archive.load()?.unwrap_or_default(), files.session.load()?.unwrap_or_default(), settings_file.settings(), now);
         let history = History::new(files.history.load()?.unwrap_or_default());
         let downloads = Downloads::new(files.downloads.load()?.unwrap_or_default());
+        let extensions = Extensions::new(files.extensions.load()?.unwrap_or_default(), &paths.data);
+        extensions.tidy();
         let favicons = Favicons::new(paths.data.join("Favicons"));
-        Ok(Saved { store, history, downloads, settings_file, files, favicons, data_folder: paths.data.clone() })
+        Ok(Saved { store, history, downloads, extensions, settings_file, files, favicons, data_folder: paths.data.clone() })
     }
 
     pub fn session(&self) -> &Session {
@@ -151,8 +165,14 @@ pub struct Browser {
     pub data_folder: PathBuf,
     files: Files,
     pub favicons: Favicons,
-    engine: Engine,
+    pub engine: Engine,
     pages: HashMap<Id, LoadedPage>,
+
+    pub extensions: Extensions,
+    pub extension_pictures: HashMap<String, Arc<Image>>,
+    /// Their list is open under its button.
+    pub extensions_open: bool,
+    pub extensions_focus: FocusHandle,
 
     pub downloads: Downloads,
     /// Chromium's names for the downloads of this run: the page, and its number there.
@@ -256,6 +276,10 @@ impl Browser {
             favicons: saved.favicons,
             engine,
             pages: HashMap::new(),
+            extension_pictures: crate::extensions::pictures(&saved.extensions),
+            extensions: saved.extensions,
+            extensions_open: false,
+            extensions_focus: cx.focus_handle(),
             downloads: saved.downloads,
             downloading: HashMap::new(),
             finishing: Vec::new(),
@@ -283,6 +307,7 @@ impl Browser {
             was_fullscreen: false,
             _subscriptions: subscriptions,
         };
+        chromium::tell_store(browser.extensions.for_store());
         browser.auto_archive(window, cx);
         for url in &urls {
             browser.store.open_tab(url, Placement::Foreground, Timestamp::now());
@@ -374,6 +399,10 @@ impl Browser {
             let result = self.files.downloads.save(&self.downloads.items());
             note(&mut self.downloads.dirty, result);
         }
+        if self.extensions.dirty {
+            let result = self.files.extensions.save(&self.extensions.items());
+            note(&mut self.extensions.dirty, result);
+        }
         if self.settings_file.dirty {
             let result = self.files.settings.save(self.settings_file.fields());
             note(&mut self.settings_file.dirty, result);
@@ -416,6 +445,7 @@ impl Browser {
             self.set_page_fullscreen(false, window, cx);
             self.find_open = false;
             self.downloads_panel = None;
+            self.extensions_open = false;
             self.close_menu(cx);
         }
         // A page of Arcus's own may have had a field with the keyboard, which is gone with it.
@@ -650,6 +680,7 @@ impl Browser {
                 self.ask(question, window, cx);
             }
             PageEvent::AskOver(kind) => self.forget_questions(|question| question.is_from(page) && question.is(kind), window, cx),
+            PageEvent::Store(request, answer) => self.store_asked(page, request, answer, window, cx),
             PageEvent::PickFiles(pick) => self.pick_files(pick, cx),
             PageEvent::Menu(menu) => {
                 if is_selected {
@@ -804,6 +835,7 @@ impl Browser {
         if action != Action::Downloads {
             self.close_downloads(window, cx);
         }
+        self.close_extensions(window, cx);
         match action {
             Action::Downloads => self.toggle_downloads(window, cx),
             Action::History => self.open_internal(InternalPage::History, window, cx),
@@ -1021,7 +1053,7 @@ impl Browser {
     fn mouse_moved(&mut self, x: Option<f32>, pressed: bool, cx: &mut Context<Self>) {
         // A press keeps things as they are: a text selection may run to the edge, a tab may be dragged past
         // the sidebar. So does a menu, which can lie beside the sidebar it came from.
-        if pressed || self.menu.is_some() || self.downloads_panel.is_some() || cx.has_active_drag() {
+        if pressed || self.menu.is_some() || self.downloads_panel.is_some() || self.extensions_open || cx.has_active_drag() {
             return;
         }
         let session = self.store.session();
@@ -1183,6 +1215,7 @@ impl Render for Browser {
             .when(floating, |content| content.child(self.render_floating_sidebar(window, cx)))
             .when(mode == SidebarMode::OnHover, |content| content.child(self.watch_mouse(cx)))
             .children(self.render_downloads(cx))
+            .children(self.render_extensions_panel(cx))
             .children(self.render_toast())
             .children(self.render_own_question(cx))
             .children(self.render_command_bar(cx))

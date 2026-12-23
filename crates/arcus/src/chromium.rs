@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
@@ -18,6 +18,7 @@ use std::{
 use arcus_core::{
     Id,
     downloads::{self, DownloadState, Progress},
+    extensions::StoreRequest,
     language::{t, t_with},
     paths::Paths,
     typed_url,
@@ -64,6 +65,8 @@ pub enum PageEvent {
     Ask(Ask),
     /// The page no longer waits for an answer to these.
     AskOver(AskKind),
+    /// The Chrome Web Store wants an extension added, removed or switched. Its page waits for the answer.
+    Store(StoreRequest, StoreAnswer),
     PickFiles(FilePick),
     Menu(PageMenu),
     /// What `Page::copy_image` asked for. None when Chromium couldn't read it.
@@ -105,6 +108,25 @@ pub enum AskKind {
     /// With Chromium's number for it, which the camera and the microphone don't have.
     Permission(Option<u64>),
     Other,
+}
+
+/// Dropped, it is a no.
+pub struct StoreAnswer(Option<JsdialogCallback>);
+
+impl StoreAnswer {
+    pub fn yes(mut self) {
+        if let Some(callback) = self.0.take() {
+            callback.cont(1, Some(&CefString::from("true")));
+        }
+    }
+}
+
+impl Drop for StoreAnswer {
+    fn drop(&mut self) {
+        if let Some(callback) = self.0.take() {
+            callback.cont(0, None);
+        }
+    }
 }
 
 pub struct AskField {
@@ -166,7 +188,7 @@ pub fn ran_as_helper(sandbox: Sandbox) -> Option<i32> {
     // Every CEF call after this one speaks the version this binding was made for.
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let arguments = args::Args::new();
-    let mut app = Process::new(None, false);
+    let mut app = Process::new(None, false, String::new());
     let code = execute_process(Some(arguments.as_main_args()), Some(&mut app), sandbox);
     (code >= 0).then_some(code)
 }
@@ -198,8 +220,8 @@ pub struct Engine {
 impl Engine {
     /// With `gnome_keyring`, the key that encrypts cookies is in GNOME Keyring, which asks for its password if it
     /// is locked. Chromium only looks for the key as it starts. `accepted_languages` is what websites are asked for,
-    /// best first, with commas.
-    pub fn start(paths: &Paths, gnome_keyring: bool, accepted_languages: &str, sandbox: Sandbox) -> Start {
+    /// best first, with commas. `extensions` are the folders of those to load.
+    pub fn start(paths: &Paths, gnome_keyring: bool, accepted_languages: &str, extensions: &[PathBuf], sandbox: Sandbox) -> Start {
         let profiles = paths.data.join("Chromium");
         for folder in [&profiles, &paths.cache] {
             if let Err(error) = std::fs::create_dir_all(folder) {
@@ -228,7 +250,8 @@ impl Engine {
             ..Default::default()
         };
         let arguments = args::Args::new();
-        let mut app = Process::new(Some(Link { events: events.clone(), ready }), gnome_keyring);
+        let extensions = extensions.iter().map(|folder| folder.to_string_lossy()).collect::<Vec<_>>().join(",");
+        let mut app = Process::new(Some(Link { events: events.clone(), ready }), gnome_keyring, extensions);
         if initialize(Some(arguments.as_main_args()), Some(&settings), Some(&mut app), sandbox) == 0 {
             let relaunched = get_exit_code() == sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32;
             return if relaunched { Start::AlreadyRunning } else { Start::Failed };
@@ -257,6 +280,12 @@ impl Engine {
             page.0.send(PageEvent::Failed("Chromium couldn't make a page".to_owned()));
         }
         page
+    }
+
+    /// Downloads a file into memory, without cookies. None if it didn't come. `done` runs on a thread of Chromium's.
+    pub fn fetch(&self, url: &str, done: impl FnOnce(Option<Vec<u8>>) + Send + 'static) {
+        let mut fetch = Fetch::new(url.to_owned(), Arc::new(Fetched { bytes: Mutex::default(), done: Mutex::new(Some(Box::new(done))) }));
+        post_task(ThreadId::UI, Some(&mut fetch));
     }
 
     /// Lets go of what Chromium wants back before it shuts down.
@@ -717,6 +746,7 @@ wrap_app! {
     struct Process {
         link: Option<Link>,
         gnome_keyring: bool,
+        extensions: String,
     }
 
     impl App {
@@ -729,6 +759,13 @@ wrap_app! {
                 let switch = CefString::from(switch);
                 let others = owned(&command_line.switch_value(Some(&switch)));
                 let all = if others.is_empty() { "FedCm".to_owned() } else { format!("{others},FedCm") };
+                command_line.append_switch_with_value(Some(&switch), Some(&CefString::from(all.as_str())));
+            }
+            if !self.extensions.is_empty() {
+                // Added to those given by hand.
+                let switch = CefString::from("load-extension");
+                let others = owned(&command_line.switch_value(Some(&switch)));
+                let all = if others.is_empty() { self.extensions.clone() } else { format!("{others},{}", self.extensions) };
                 command_line.append_switch_with_value(Some(&switch), Some(&CefString::from(all.as_str())));
             }
             let switch = CefString::from("password-store");
@@ -748,14 +785,78 @@ wrap_app! {
     }
 }
 
-/// The Chrome Web Store installs through `chrome.webstorePrivate`, and Chromium crashes on the dialog that follows: it
-/// needs a Chrome window. This takes the name before Chromium does, so the store sees a browser it can't install to.
-const NO_STORE_INSTALL: &str = r#"
-if (["chromewebstore.google.com", "chrome.google.com"].includes(location.hostname)) {
-    window.chrome ??= {};
-    Object.defineProperty(window.chrome, "webstorePrivate", { value: undefined, writable: false, configurable: false });
+const STORE_HOST: &str = "chromewebstore.google.com";
+
+/// `url` is a page's whole address, not only its site.
+fn is_store(url: &str) -> bool {
+    url.starts_with("https://") && typed_url::host(url).is_some_and(|host| host == STORE_HOST)
 }
-"#;
+
+/// How `store.js` starts what it asks, which only the store itself can.
+const STORE_MARK: &str = "arcus-store:";
+static STORE_SCRIPT: LazyLock<String> = LazyLock::new(|| include_str!("store.js").replace("CHROMIUM_VERSION", &version()));
+/// The extensions there are, ready for the store.
+static STORE_LIST: Mutex<String> = Mutex::new(String::new());
+
+pub fn tell_store(list: String) {
+    *lock(&STORE_LIST) = list;
+}
+
+struct Fetched {
+    bytes: Mutex<Vec<u8>>,
+    #[allow(clippy::type_complexity)]
+    done: Mutex<Option<Box<dyn FnOnce(Option<Vec<u8>>) + Send>>>,
+}
+
+impl Fetched {
+    fn finish(&self, came: bool) {
+        let bytes = came.then(|| std::mem::take(&mut *lock(&self.bytes)));
+        let done = lock(&self.done).take();
+        if let Some(done) = done {
+            done(bytes);
+        }
+    }
+}
+
+wrap_task! {
+    struct Fetch {
+        url: String,
+        fetched: Arc<Fetched>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let mut client = FetchClient::new(self.fetched.clone());
+            let started = request_create().and_then(|mut request| {
+                request.set_url(Some(&CefString::from(self.url.as_str())));
+                urlrequest_create(Some(&mut request), Some(&mut client), None)
+            });
+            if started.is_none() {
+                self.fetched.finish(false);
+            }
+        }
+    }
+}
+
+wrap_urlrequest_client! {
+    struct FetchClient {
+        fetched: Arc<Fetched>,
+    }
+
+    impl UrlrequestClient {
+        fn on_download_data(&self, _request: Option<&mut Urlrequest>, data: *const u8, data_length: usize) {
+            if !data.is_null() {
+                // SAFETY: CEF's own buffer and its size, read before returning.
+                lock(&self.fetched.bytes).extend_from_slice(unsafe { std::slice::from_raw_parts(data, data_length) });
+            }
+        }
+
+        fn on_request_complete(&self, request: Option<&mut Urlrequest>) {
+            let came = request.is_some_and(|request| request.request_status() == UrlrequestStatus::SUCCESS && request.response().is_some_and(|response| response.status() == 200));
+            self.fetched.finish(came);
+        }
+    }
+}
 
 wrap_render_process_handler! {
     struct PageProcess;
@@ -766,9 +867,9 @@ wrap_render_process_handler! {
             let Some(context) = context else { return };
             // Without a place for both of these, CEF runs nothing and says nothing.
             let (mut result, mut exception) = (None, None);
-            if context.eval(Some(&CefString::from(NO_STORE_INSTALL)), None, 0, Some(&mut result), Some(&mut exception)) == 0 {
+            if context.eval(Some(&CefString::from(STORE_SCRIPT.as_str())), None, 0, Some(&mut result), Some(&mut exception)) == 0 {
                 let why = exception.map(|exception| owned(&exception.message())).unwrap_or_default();
-                eprintln!("The web store's install couldn't be turned off: {why}");
+                eprintln!("the web store can't be made to ask Arcus: {why}");
             }
         }
     }
@@ -1368,8 +1469,20 @@ wrap_jsdialog_handler! {
     impl JsdialogHandler {
         fn on_jsdialog(&self, _browser: Option<&mut Browser>, origin_url: Option<&CefString>, dialog_type: JsdialogType, message_text: Option<&CefString>, default_prompt_text: Option<&CefString>, callback: Option<&mut JsdialogCallback>, _suppress_message: Option<&mut i32>) -> i32 {
             let Some(callback) = callback.cloned() else { return 0 };
+            let origin = given(origin_url);
+            if let Some(request) = given(message_text).strip_prefix(STORE_MARK).filter(|_| is_store(&origin)) {
+                match StoreRequest::parse(request) {
+                    Some(StoreRequest::List) => {
+                        let list = lock(&STORE_LIST).clone();
+                        callback.cont(1, Some(&CefString::from(list.as_str())));
+                    }
+                    Some(request) => self.page.send(PageEvent::Store(request, StoreAnswer(Some(callback)))),
+                    None => callback.cont(0, None),
+                }
+                return 1;
+            }
             // A frame may be from another site than its page, and it is the one that speaks.
-            let site = typed_url::host(&given(origin_url)).unwrap_or_else(|| self.page.origin());
+            let site = typed_url::host(&origin).unwrap_or_else(|| self.page.origin());
             let is_prompt = dialog_type == JsdialogType::PROMPT;
             self.page.send(PageEvent::Ask(Ask {
                 kind: AskKind::Dialog,

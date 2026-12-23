@@ -3,13 +3,16 @@
 //! tabs stay within reach, and over the window when Arcus does.
 
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
 use arcus_core::language::t;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, SharedString, Stateful,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Image, KeyDownEvent, MouseButton, SharedString, Stateful,
     Window, black, deferred, div, ease_out_quint, img, prelude::*, px,
 };
 
@@ -41,6 +44,8 @@ pub struct Question {
     kind: AskKind,
     /// The host whose icon goes with it.
     site: Option<String>,
+    /// Goes with it in place of a site's icon.
+    picture: Option<Arc<Image>>,
     title: SharedString,
     detail: SharedString,
     yes: SharedString,
@@ -61,6 +66,7 @@ impl Question {
             page: None,
             kind: AskKind::Other,
             site: None,
+            picture: None,
             title: title.into(),
             detail: detail.into(),
             yes: t(yes).into(),
@@ -74,6 +80,15 @@ impl Question {
 
     pub fn destroys(self) -> Self {
         Question { destroys: true, ..self }
+    }
+
+    /// Another word than Cancel.
+    pub fn or(self, no: &'static str) -> Self {
+        Question { no: Some(t(no).into()), ..self }
+    }
+
+    pub fn with_picture(self, picture: Option<Arc<Image>>) -> Self {
+        Question { picture, ..self }
     }
 
     /// It goes away with the page.
@@ -229,6 +244,7 @@ impl Browser {
             Some(picture) => img(picture).size(px(18.)).flex_none().into_any_element(),
             None => icon("globe").size(px(18.)).text_color(faint).into_any_element(),
         });
+        let picture = question.picture.clone().map(|picture| img(picture).size(px(24.)).flex_none().into_any_element()).or(picture);
         div()
             .flex()
             .items_center()

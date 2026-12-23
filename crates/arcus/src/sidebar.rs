@@ -127,6 +127,7 @@ impl Browser {
             .child(div().flex_1())
             .child(self.action_button("back", "Go Back", Action::GoBack, loaded.is_some_and(|loaded| loaded.back), cx))
             .child(self.action_button("forward", "Go Forward", Action::GoForward, loaded.is_some_and(|loaded| loaded.forward), cx))
+            .children(self.render_extensions_button(cx))
             .child(self.action_button("reload", "Refresh the Page", Action::Reload, loaded.is_some(), cx))
             .children(right)
     }

@@ -7,6 +7,7 @@ mod browser;
 mod chromium;
 mod clipboard;
 mod downloads;
+mod extensions;
 mod favicons;
 mod history;
 mod keys;
@@ -18,7 +19,9 @@ mod sidebar;
 mod style;
 mod text_field;
 
-use std::process::ExitCode;
+#[cfg(not(target_os = "windows"))]
+use std::time::Instant;
+use std::{process::ExitCode, time::Duration};
 
 use arcus_core::{
     actions,
@@ -36,6 +39,10 @@ use crate::{
 
 const SUCCESS: i32 = 0;
 const FAILURE: i32 = 1;
+
+/// Set by an Arcus that restarts, to its process number.
+pub const RESTARTED_FROM: &str = "ARCUS_RESTARTED_FROM";
+const LONGEST_END: Duration = Duration::from_secs(60);
 
 /// Without the sandbox on Windows.
 pub fn run() -> ExitCode {
@@ -64,6 +71,39 @@ fn draw_at_any_scale() {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
 
+/// Two can't have the same data folder: the second would only hand its addresses to the first and end.
+fn wait_for_the_one_before() {
+    let Some(before) = std::env::var(RESTARTED_FROM).ok().and_then(|number| number.parse().ok()) else { return };
+    // SAFETY: nothing has started a thread yet, so nobody reads the environment meanwhile.
+    unsafe { std::env::remove_var(RESTARTED_FROM) };
+    wait_for_end(before);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn wait_for_end(process: u32) {
+    let limit = Instant::now() + LONGEST_END;
+    let running = std::path::PathBuf::from(format!("/proc/{process}"));
+    while running.exists() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_end(process: u32) {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    // SAFETY: the handle is only used when there is one, and closed once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, process);
+        if !handle.is_null() {
+            WaitForSingleObject(handle, LONGEST_END.as_millis() as u32);
+            CloseHandle(handle);
+        }
+    }
+}
+
 fn start(sandbox: Sandbox) -> i32 {
     // Before anything else: most of the processes this program starts as are Chromium's helpers.
     if let Some(code) = chromium::ran_as_helper(sandbox) {
@@ -71,6 +111,7 @@ fn start(sandbox: Sandbox) -> i32 {
     }
     #[cfg(target_os = "windows")]
     draw_at_any_scale();
+    wait_for_the_one_before();
     let Some(paths) = Paths::from_environment() else {
         eprintln!("can't tell where to keep Arcus's files: is HOME set?");
         return FAILURE;
@@ -83,8 +124,9 @@ fn start(sandbox: Sandbox) -> i32 {
         // SAFETY: nothing has started a thread yet, so nobody reads the environment meanwhile.
         unsafe { std::env::set_var("LANGUAGE", language.replace('-', "_")) };
     }
+    let extensions = Saved::wanted_extensions(&paths);
     // This also makes sure that no other Arcus writes the files read next.
-    let (engine, events) = match Engine::start(&paths, Saved::wants_gnome_keyring(&paths), &language::accepted(&language), sandbox) {
+    let (engine, events) = match Engine::start(&paths, Saved::wants_gnome_keyring(&paths), &language::accepted(&language), &extensions, sandbox) {
         Start::Ready(engine, events) => (engine, events),
         Start::AlreadyRunning => return SUCCESS,
         Start::Failed => {

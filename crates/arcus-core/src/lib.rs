@@ -7,6 +7,7 @@ pub mod bookmarks;
 pub mod close_successor;
 pub mod downloads;
 pub mod emoji;
+pub mod extensions;
 pub mod favorites;
 pub mod history;
 pub mod id;

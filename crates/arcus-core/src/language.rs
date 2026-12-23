@@ -95,6 +95,10 @@ pub fn speak(tag: &str) {
     FRENCH.store(tag == "fr" || tag.starts_with("fr-"), Ordering::Relaxed);
 }
 
+pub fn speaks_french() -> bool {
+    FRENCH.load(Ordering::Relaxed)
+}
+
 /// The text in the interface's language. One without a translation stays in English.
 pub fn t(text: &'static str) -> &'static str {
     if FRENCH.load(Ordering::Relaxed) { french(text).unwrap_or(text) } else { text }
@@ -324,6 +328,7 @@ fn french(text: &str) -> Option<&'static str> {
         "General" => "Général",
         "Appearance" => "Apparence",
         "Spaces" => "Espaces",
+        "Extensions" => "Extensions",
         "Privacy" => "Confidentialité",
         "Shortcuts" => "Raccourcis",
         "About" => "À propos",
@@ -352,6 +357,49 @@ fn french(text: &str) -> Option<&'static str> {
         "No new bookmark to import" => "Aucun nouveau favori à importer",
         "1 bookmark imported" => "1 favori importé",
         "{} bookmarks imported" => "{} favoris importés",
+
+        // Extensions
+        "Read and change what is on every website" => "Lire et modifier le contenu de tous les sites",
+        "Read and change what is on {}" => "Lire et modifier le contenu de {}",
+        "See the pages you visit" => "Voir les pages que vous visitez",
+        "Read and change Chromium's bookmarks" => "Lire et modifier les favoris de Chromium",
+        "Block parts of any page" => "Bloquer des éléments sur toutes les pages",
+        "Manage downloads" => "Gérer les téléchargements",
+        "Read what you copy" => "Lire ce que vous copiez",
+        "Know where you are" => "Connaître votre position",
+        "Talk to other programs on this computer" => "Communiquer avec d'autres programmes de cet ordinateur",
+        "Manage your other extensions" => "Gérer vos autres extensions",
+        "Change privacy settings" => "Modifier les réglages de confidentialité",
+        "Choose where your traffic goes" => "Choisir par où passe votre connexion",
+        "Control pages like the developer tools do" => "Contrôler les pages comme les outils de développement",
+        "Record what is on a page" => "Enregistrer le contenu d'une page",
+        "It asks for nothing special" => "Aucune autorisation particulière",
+        "This extension couldn't be read" => "Impossible de lire cette extension",
+        "The store sent another extension than this one" => "Le store a envoyé une autre extension que celle-ci",
+        "This extension is too old for today's Chromium" => "Cette extension est trop ancienne pour le Chromium actuel",
+        "Arcus can only add extensions, not themes or apps" => "Arcus ne peut ajouter que des extensions, pas des thèmes ni des applications",
+        "This extension couldn't be saved. Is the disk full?" => "Impossible d'enregistrer cette extension. Le disque est-il plein ?",
+        "The extension" => "L'extension",
+        "The extension didn't download" => "L'extension n'a pas pu être téléchargée",
+        "Add {}?" => "Ajouter {} ?",
+        "It will be able to:" => "Elle pourra :",
+        "Add" => "Ajouter",
+        "Remove {}?" => "Supprimer {} ?",
+        "Remove" => "Supprimer",
+        "It stops at the next start of Arcus." => "Elle s'arrêtera au prochain démarrage d'Arcus.",
+        "{} is ready" => "{} est prête",
+        "It starts with Arcus. Restart now? Your tabs come back." => "Elle démarre avec Arcus. Redémarrer maintenant ? Vos onglets reviendront.",
+        "Restart" => "Redémarrer",
+        "Later" => "Plus tard",
+        "Arcus couldn't restart. Quit it and open it again." => "Arcus n'a pas pu redémarrer. Quittez-le et rouvrez-le.",
+        "Restart Arcus to apply" => "Redémarrez Arcus pour appliquer",
+        "Manage Extensions" => "Gérer les extensions",
+        "No extensions yet" => "Aucune extension pour l'instant",
+        "Extensions come from the Chrome Web Store. Those that need their own window or menu may not fully work here." => {
+            "Les extensions viennent du Chrome Web Store. Celles qui ont besoin de leur propre fenêtre ou menu peuvent ne pas marcher entièrement ici."
+        }
+        "Chrome Web Store" => "Chrome Web Store",
+
         "12 hours" => "12 heures",
         "24 hours" => "24 heures",
         "7 days" => "7 jours",
@@ -412,7 +460,7 @@ mod tests {
 
     #[test]
     fn gaps_survive_the_translation() {
-        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Sign in to {}", "Sign in to the proxy {}", "Colors of {}", "{} pages, kept on this computer.", "{} bookmarks imported"] {
+        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Sign in to {}", "Sign in to the proxy {}", "Colors of {}", "{} pages, kept on this computer.", "{} bookmarks imported", "Read and change what is on {}", "Add {}?", "Remove {}?", "{} is ready"] {
             let french = french(text).unwrap();
             assert_eq!(french.matches("{}").count(), 1, "{text}");
             assert_eq!(french.contains("{what}"), text.contains("{what}"), "{text}");

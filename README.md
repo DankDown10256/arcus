@@ -163,9 +163,16 @@ ARCUS_DATA_DIR=/tmp/arcus CEF_PATH=~/.local/share/cef-codecs cargo run -p arcus
 
 The rest are in `arcus::settings/shortcuts`.
 
+## Extensions
+
+Add them from the [Chrome Web Store](https://chromewebstore.google.com), then restart Arcus: Chromium only loads them
+as it starts. The puzzle piece at the top of the sidebar lists them, and `arcus::settings/extensions` shows what each
+one can do and removes it. They run in all of your spaces.
+
 ## What's missing
 
-- Chrome extensions, ad blocking, and Widevine, so no Netflix or Spotify
+- Extensions' own menus and windows, and their updates: remove one and add it again to get its latest version
+- A built-in ad blocker (uBlock Origin Lite works), and Widevine, so no Netflix or Spotify
 - Split view, importing history and passwords from other browsers, sync, changing the shortcuts
 - The browser's own "Sign in with Google" dialog (FedCM). It is off, and sites use their popup
 - On Windows: Arcus's own icon, and being offered as the default browser
