@@ -737,6 +737,32 @@ wrap_app! {
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             self.link.clone().map(MainProcess::new)
         }
+
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+            Some(PageProcess::new())
+        }
+    }
+}
+
+/// The Chrome Web Store installs through `chrome.webstorePrivate`, and Chromium crashes on the dialog that follows: it
+/// needs a Chrome window. This takes the name before Chromium does, so the store sees a browser it can't install to.
+const NO_STORE_INSTALL: &str = r#"
+if (["chromewebstore.google.com", "chrome.google.com"].includes(location.hostname)) {
+    window.chrome ??= {};
+    Object.defineProperty(window.chrome, "webstorePrivate", { value: undefined, writable: false, configurable: false });
+}
+"#;
+
+wrap_render_process_handler! {
+    struct PageProcess;
+
+    impl RenderProcessHandler {
+        // Runs before any script of the page, and before Chromium adds what extensions and the store can call.
+        fn on_context_created(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, context: Option<&mut V8Context>) {
+            if let Some(context) = context {
+                context.eval(Some(&CefString::from(NO_STORE_INSTALL)), None, 0, None, None);
+            }
+        }
     }
 }
 
