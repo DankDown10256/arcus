@@ -221,6 +221,8 @@ pub struct Browser {
     /// The oldest first. Dropped unanswered, one is a no.
     pub questions: Vec<Question>,
     pub update: Option<Update>,
+    /// Not known until its setting is shown.
+    pub is_default_browser: Option<bool>,
     save_queued: bool,
     /// The mouse has the sidebar out over the page (`SidebarMode::OnHover`).
     sidebar_out: bool,
@@ -257,6 +259,12 @@ impl Browser {
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.paint_theme(window);
                 cx.notify();
+            }),
+            // Back from the system's settings, say.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.check_default_browser(window, cx);
+                }
             }),
         ];
         let browser = cx.weak_entity();
@@ -328,6 +336,7 @@ impl Browser {
             toast: None,
             questions: Vec::new(),
             update: None,
+            is_default_browser: None,
             save_queued: false,
             sidebar_out: false,
             page_fullscreen: false,
@@ -495,6 +504,7 @@ impl Browser {
             if internal == Some(InternalPage::Settings(SettingsPage::Passwords)) {
                 self.start_passwords(window, cx);
             }
+            self.check_default_browser(window, cx);
         }
         self.fill_space_fields(window, cx);
     }

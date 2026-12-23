@@ -332,6 +332,15 @@ fn french(text: &str) -> Option<&'static str> {
         "Privacy" => "Confidentialité",
         "Shortcuts" => "Raccourcis",
         "About" => "À propos",
+        "Default browser" => "Navigateur par défaut",
+        "Opens the links you click in other apps." => "Ouvre les liens cliqués dans les autres applications.",
+        "Opens the links you click in other apps. Windows has you confirm it in its settings." => {
+            "Ouvre les liens cliqués dans les autres applications. Windows vous le fait confirmer dans ses paramètres."
+        }
+        "Make Default" => "Définir par défaut",
+        "Arcus is the default" => "Arcus est le navigateur par défaut",
+        "Install Arcus first: it isn't in the applications menu" => "Installez d'abord Arcus : il n'est pas dans le menu des applications",
+        "The default browser couldn't be changed" => "Impossible de changer le navigateur par défaut",
         "Language" => "Langue",
         "Changes at once here. Websites and Chromium's own messages follow after a restart." => {
             "S'applique tout de suite ici. Les sites et les messages de Chromium suivent après un redémarrage."

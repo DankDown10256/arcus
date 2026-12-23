@@ -6,6 +6,7 @@ mod bars;
 mod browser;
 mod chromium;
 mod clipboard;
+mod default_browser;
 mod downloads;
 mod extensions;
 mod favicons;

@@ -81,6 +81,14 @@ impl Shortcuts {
         if self.start_menu.exists() {
             fs::remove_file(&self.start_menu)?;
         }
+        // What "Make Default" in the settings adds. It fails on what isn't there, which is fine.
+        for key in [
+            &[r"HKCU\Software\RegisteredApplications", "/v", "Arcus"][..],
+            &[r"HKCU\Software\Clients\StartMenuInternet\Arcus"],
+            &[r"HKCU\Software\Classes\ArcusHTML"],
+        ] {
+            let _ = Command::new("reg").arg("delete").args(key).arg("/f").output();
+        }
         Ok(())
     }
 }

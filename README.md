@@ -27,6 +27,7 @@ It is a young browser, and it has been used more on Linux than on Windows. If so
 - GNOME Keyring support on Linux, to keep the key that encrypts your cookies
 - Settings in a tab of their own: light or dark, search engine, language, and each space's name, emoji and colors.
   Type `arcus::settings` in the command bar
+- Your default browser if you want it, from the settings. Arcus never asks
 - Updates from a card in the corner, when there is a new release
 - English and French
 
@@ -200,7 +201,6 @@ or another with the Secret Service on Linux, the Credential Manager on Windows. 
 - Making up strong passwords, and exporting the ones Arcus has
 - Split view, importing history from other browsers, sync, changing the shortcuts
 - The browser's own "Sign in with Google" dialog (FedCM). It is off, and sites use their popup
-- On Windows: Arcus's own icon, and being offered as the default browser
 
 Chromium paints each page into memory and Arcus copies it to the screen, so large videos cost more than in a
 regular browser.

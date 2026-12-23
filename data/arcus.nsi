@@ -129,4 +129,8 @@ Section "Uninstall"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL}"
+  ; What "Make Default" in the settings adds (default_browser.rs).
+  DeleteRegValue HKCU "Software\RegisteredApplications" "Arcus"
+  DeleteRegKey HKCU "Software\Clients\StartMenuInternet\Arcus"
+  DeleteRegKey HKCU "Software\Classes\ArcusHTML"
 SectionEnd

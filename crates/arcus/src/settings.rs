@@ -259,6 +259,7 @@ impl Browser {
             .collect();
         let from_file = self.text_button("bookmarks-file", "From a File…", cx, |this, window, cx| this.pick_bookmarks(window, cx));
         div()
+            .child(self.render_default_browser(cx))
             .child(setting(
                 look,
                 "Language",
@@ -618,7 +619,7 @@ fn row(look: Look, title: SharedString, detail: SharedString, control: impl Into
     line(look).flex_wrap().justify_between().py(px(14.)).child(words(look, title, detail).flex_1().min_w(px(170.))).child(div().max_w(px(380.)).child(control))
 }
 
-fn setting(look: Look, title: &'static str, detail: &'static str, control: impl IntoElement) -> Div {
+pub fn setting(look: Look, title: &'static str, detail: &'static str, control: impl IntoElement) -> Div {
     row(look, t(title).into(), if detail.is_empty() { "".into() } else { t(detail).into() }, control)
 }
 
