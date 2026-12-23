@@ -169,11 +169,23 @@ Add them from the [Chrome Web Store](https://chromewebstore.google.com), then re
 as it starts. The puzzle piece at the top of the sidebar lists them, and `arcus::settings/extensions` shows what each
 one can do and removes it. They run in all of your spaces.
 
+## Passwords
+
+Arcus offers to keep a password after you sign in, and proposes the ones it has when you click a login field. It never
+fills one in by itself. To bring yours along, export them to a CSV file in your other browser or password manager and
+choose the file in `arcus::settings/passwords`.
+
+They are encrypted in `passwords.json`, in the data folder. The key is in the system's keyring: GNOME Keyring, KWallet
+or another with the Secret Service on Linux, the Credential Manager on Windows. Without a keyring, Arcus keeps none.
+
 ## What's missing
 
 - Extensions' own menus and windows, and their updates: remove one and add it again to get its latest version
-- A built-in ad blocker (uBlock Origin Lite works), and Widevine, so no Netflix or Spotify
-- Split view, importing history and passwords from other browsers, sync, changing the shortcuts
+- A built-in ad blocker. uBlock Origin Lite works
+- Protected video and music on Windows, maybe: some services only accept browsers signed for Widevine, and Arcus isn't.
+  On Linux, Spotify works. Chromium downloads Widevine by itself, and a new install may need one restart before it plays
+- Making up strong passwords, and exporting the ones Arcus has
+- Split view, importing history from other browsers, sync, changing the shortcuts
 - The browser's own "Sign in with Google" dialog (FedCM). It is off, and sites use their popup
 - On Windows: Arcus's own icon, and being offered as the default browser
 

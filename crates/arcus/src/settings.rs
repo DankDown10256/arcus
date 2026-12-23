@@ -178,6 +178,7 @@ impl Browser {
             SettingsPage::Appearance => self.render_appearance(window, cx),
             SettingsPage::Spaces => self.render_space_settings(window, cx),
             SettingsPage::Extensions => self.render_extension_settings(cx),
+            SettingsPage::Passwords => self.render_passwords(cx),
             SettingsPage::Privacy => self.render_privacy(cx),
             SettingsPage::Shortcuts => self.render_shortcuts(),
             SettingsPage::About => self.render_about(cx),

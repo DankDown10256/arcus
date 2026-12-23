@@ -39,6 +39,21 @@ impl JsonFile {
         }
     }
 
+    pub fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
+    /// Takes the file away, under a name that is free, for a new one to start. Its backup goes with it.
+    pub fn set_aside(&self) -> io::Result<()> {
+        let name = format!(".old-{}", crate::Id::new());
+        fs::rename(&self.path, self.beside(&name))?;
+        let backup = self.beside(".bak");
+        if backup.exists() {
+            fs::rename(backup, self.beside(&format!("{name}.bak")))?;
+        }
+        Ok(())
+    }
+
     pub fn save<T: Serialize>(&self, value: &T) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(value)?;
         if let Some(folder) = self.path.parent() {

@@ -87,6 +87,11 @@ impl Question {
         Question { no: Some(t(no).into()), ..self }
     }
 
+    /// In the corner, and still there when the login goes on to another site.
+    pub fn about_password(self) -> Self {
+        Question { kind: AskKind::Password, ..self }
+    }
+
     pub fn with_picture(self, picture: Option<Arc<Image>>) -> Self {
         Question { picture, ..self }
     }
@@ -120,7 +125,7 @@ impl Question {
     }
 
     fn is_request(&self) -> bool {
-        matches!(self.kind, AskKind::Permission(_))
+        matches!(self.kind, AskKind::Permission(_) | AskKind::Password)
     }
 
     pub fn is_from(&self, page: PageId) -> bool {

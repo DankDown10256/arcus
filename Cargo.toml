@@ -4,7 +4,7 @@ members = ["crates/arcus", "crates/arcus-core", "xtask"]
 default-members = ["crates/arcus", "crates/arcus-core"]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 # GPUI's own minimum: it uses `cfg_select!`.
 rust-version = "1.95"
@@ -15,6 +15,7 @@ repository = "https://github.com/dankdown10256/arcus"
 arboard = { version = "3.6", default-features = false, features = ["image-data", "wayland-data-control"] }
 arcus-core = { path = "crates/arcus-core" }
 base64 = "0.23"
+chacha20poly1305 = "0.11"
 # The binding and the Chromium build it downloads have to agree, so this one moves by hand.
 cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -23,7 +24,10 @@ futures = "0.3"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 image = { version = "0.25", default-features = false }
+# The same one as GPUI's, with what it turns on.
+oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
 percent-encoding = "2"
+psl = "2"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

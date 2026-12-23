@@ -20,6 +20,7 @@ use arcus_core::{
     downloads::{self, DownloadState, Progress},
     extensions::StoreRequest,
     language::{t, t_with},
+    passwords::LoginReport,
     paths::Paths,
     typed_url,
 };
@@ -67,6 +68,7 @@ pub enum PageEvent {
     AskOver(AskKind),
     /// The Chrome Web Store wants an extension added, removed or switched. Its page waits for the answer.
     Store(StoreRequest, StoreAnswer),
+    Login(LoginFrame, LoginReport),
     PickFiles(FilePick),
     Menu(PageMenu),
     /// What `Page::copy_image` asked for. None when Chromium couldn't read it.
@@ -107,7 +109,17 @@ pub enum AskKind {
     Dialog,
     /// With Chromium's number for it, which the camera and the microphone don't have.
     Permission(Option<u64>),
+    /// Arcus's own, about keeping a password.
+    Password,
     Other,
+}
+
+/// The part of a page that has a login field.
+pub struct LoginFrame {
+    /// Chromium's name for it.
+    pub name: String,
+    pub url: String,
+    pub is_main: bool,
 }
 
 /// Dropped, it is a no.
@@ -590,6 +602,15 @@ impl Page {
         }
     }
 
+    /// Puts a login in the field that has the keyboard, and in the one it goes with. Nothing happens if the frame is no
+    /// longer on `site`.
+    pub fn fill_login(&self, frame: &str, site: &str, username: &str, password: &str) {
+        let Some(frame) = self.0.browser().and_then(|browser| browser.frame_by_identifier(Some(&CefString::from(frame)))) else { return };
+        let given = serde_json::Value::from_iter([site, username, password]);
+        let script = format!("(([site, username, password]) => {{\n{LOGIN_FIELDS}{}\n}})({given});", include_str!("login_fill.js"));
+        frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+    }
+
     pub fn exit_fullscreen(&self) {
         if let Some(host) = self.0.host() {
             host.exit_fullscreen(1);
@@ -858,6 +879,44 @@ wrap_urlrequest_client! {
     }
 }
 
+const LOGIN_FIELDS: &str = include_str!("login_fields.js");
+static LOGIN_SCRIPT: LazyLock<String> = LazyLock::new(|| format!("((tell) => {{\n{LOGIN_FIELDS}{}\n}})", include_str!("login.js")));
+const LOGIN_MESSAGE: &str = "arcus-login";
+
+/// Runs a script in a page's own process. What it gives, or why it failed.
+fn run_script(context: &V8Context, script: &str) -> Result<Option<V8Value>, String> {
+    // Without a place for both of these, CEF runs nothing and says nothing.
+    let (mut result, mut exception) = (None, None);
+    if context.eval(Some(&CefString::from(script)), None, 0, Some(&mut result), Some(&mut exception)) == 0 {
+        return Err(exception.map(|exception| owned(&exception.message())).unwrap_or_default());
+    }
+    Ok(result)
+}
+
+// What `login.js` calls to tell something. A page that got hold of it could only make Arcus offer the page's own
+// passwords, or offer to save one: `on_process_message_received` finds out by itself which site speaks.
+wrap_v8_handler! {
+    struct LoginTeller;
+
+    impl V8Handler {
+        fn execute(&self, _name: Option<&CefString>, _object: Option<&mut V8Value>, arguments: Option<&[Option<V8Value>]>, _retval: Option<&mut Option<V8Value>>, _exception: Option<&mut CefString>) -> i32 {
+            let Some(Some(told)) = arguments.and_then(|arguments| arguments.first()) else { return 1 };
+            if told.is_string() == 0 {
+                return 1;
+            }
+            let frame = v8_context_get_current_context().and_then(|context| context.frame());
+            let message = process_message_create(Some(&CefString::from(LOGIN_MESSAGE)));
+            if let (Some(frame), Some(mut message)) = (frame, message) {
+                if let Some(list) = message.argument_list() {
+                    list.set_string(0, Some(&CefString::from(&told.string_value())));
+                }
+                frame.send_process_message(ProcessId::BROWSER, Some(&mut message));
+            }
+            1
+        }
+    }
+}
+
 wrap_render_process_handler! {
     struct PageProcess;
 
@@ -865,11 +924,16 @@ wrap_render_process_handler! {
         // Runs before any script of the page, and before Chromium adds what extensions and the store can call.
         fn on_context_created(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, context: Option<&mut V8Context>) {
             let Some(context) = context else { return };
-            // Without a place for both of these, CEF runs nothing and says nothing.
-            let (mut result, mut exception) = (None, None);
-            if context.eval(Some(&CefString::from(STORE_SCRIPT.as_str())), None, 0, Some(&mut result), Some(&mut exception)) == 0 {
-                let why = exception.map(|exception| owned(&exception.message())).unwrap_or_default();
+            if let Err(why) = run_script(context, &STORE_SCRIPT) {
                 eprintln!("the web store can't be made to ask Arcus: {why}");
+            }
+            match run_script(context, &LOGIN_SCRIPT) {
+                Ok(Some(watch)) => {
+                    let teller = v8_value_create_function(Some(&CefString::from("tell")), Some(&mut LoginTeller::new()));
+                    watch.execute_function(None, Some(&[teller]));
+                }
+                Ok(None) => {}
+                Err(why) => eprintln!("login fields can't be found: {why}"),
             }
         }
     }
@@ -904,6 +968,18 @@ wrap_client! {
     }
 
     impl Client {
+        fn on_process_message_received(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _source_process: ProcessId, message: Option<&mut ProcessMessage>) -> i32 {
+            let (Some(frame), Some(message)) = (frame, message) else { return 0 };
+            if owned(&message.name()) != LOGIN_MESSAGE {
+                return 0;
+            }
+            if let Some(report) = message.argument_list().and_then(|list| LoginReport::parse(&owned(&list.string(0)))) {
+                let frame = LoginFrame { name: owned(&frame.identifier()), url: owned(&frame.url()), is_main: frame.is_main() != 0 };
+                self.page.send(PageEvent::Login(frame, report));
+            }
+            1
+        }
+
         fn render_handler(&self) -> Option<RenderHandler> {
             Some(PageRender::new(self.page.clone()))
         }

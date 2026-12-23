@@ -34,12 +34,13 @@ use gpui::{
 
 use crate::{
     bars::{CommandBar, Mode, Naming},
-    chromium::{self, CopiedImage, Engine, Event, FilePick, Page, PageEvent, PageId},
+    chromium::{self, AskKind, CopiedImage, Engine, Event, FilePick, Page, PageEvent, PageId},
     clipboard,
     downloads::DownloadsPanel,
     favicons::Favicons,
     menu::Menu,
     page_view::PageView,
+    passwords::{Attempt, Offer, Vault, Waiting},
     questions::Question,
     sidebar::moves_window,
     style::{Look, shadow},
@@ -74,7 +75,9 @@ pub struct GoToTab(pub usize);
 #[action(namespace = arcus, no_json)]
 pub struct GoToSpace(pub usize);
 
-struct Files {
+pub struct Files {
+    /// Encrypted, and only read once something needs it.
+    pub passwords: JsonFile,
     sidebar: JsonFile,
     archive: JsonFile,
     history: JsonFile,
@@ -117,6 +120,7 @@ impl Saved {
     pub fn read(paths: &Paths) -> io::Result<Self> {
         let now = Timestamp::now();
         let files = Files {
+            passwords: JsonFile::new(&paths.data, "passwords.json"),
             sidebar: JsonFile::new(&paths.data, "sidebar.json"),
             archive: JsonFile::new(&paths.data, "archive.json"),
             history: JsonFile::new(&paths.data, "history.json"),
@@ -163,7 +167,7 @@ pub struct Browser {
     pub settings: Settings,
     settings_file: SettingsFile,
     pub data_folder: PathBuf,
-    files: Files,
+    pub files: Files,
     pub favicons: Favicons,
     pub engine: Engine,
     pages: HashMap<Id, LoadedPage>,
@@ -173,6 +177,17 @@ pub struct Browser {
     /// Their list is open under its button.
     pub extensions_open: bool,
     pub extensions_focus: FocusHandle,
+
+    pub vault: Vault,
+    pub vault_waiting: Waiting,
+    /// The passwords that go with the field being typed in.
+    pub offer: Option<Offer>,
+    pub attempts: HashMap<PageId, Attempt>,
+    /// The hosts and names whose password isn't to be kept, for this run.
+    pub declined: HashSet<(String, String)>,
+    pub password_field: Entity<TextField>,
+    /// The one the settings show in full.
+    pub password_shown: Option<Id>,
 
     pub downloads: Downloads,
     /// Chromium's names for the downloads of this run: the page, and its number there.
@@ -229,7 +244,9 @@ impl Browser {
         let history_field = cx.new(TextField::new);
         let space_field = cx.new(TextField::new);
         let emoji_field = cx.new(TextField::new);
+        let password_field = cx.new(TextField::new);
         let subscriptions = vec![
+            cx.subscribe(&password_field, |_, _, _: &Changed, cx| cx.notify()),
             cx.subscribe_in(&space_field, window, |this, _, _: &Changed, window, cx| this.space_name_typed(window, cx)),
             cx.subscribe_in(&emoji_field, window, |this, _, _: &Changed, window, cx| this.space_emoji_typed(window, cx)),
             cx.subscribe_in(&command_field, window, |this, _, _: &Changed, window, cx| this.update_suggestions(window, cx)),
@@ -280,6 +297,13 @@ impl Browser {
             extensions: saved.extensions,
             extensions_open: false,
             extensions_focus: cx.focus_handle(),
+            vault: Vault::Closed,
+            vault_waiting: Vec::new(),
+            offer: None,
+            attempts: HashMap::new(),
+            declined: HashSet::new(),
+            password_field,
+            password_shown: None,
             downloads: saved.downloads,
             downloading: HashMap::new(),
             finishing: Vec::new(),
@@ -423,6 +447,7 @@ impl Browser {
             }
         });
         self.save_now(cx);
+        self.save_passwords(cx);
         self.questions.clear();
         self.page_view.update(cx, |view, cx| view.show(None, window, cx));
         for (_, loaded) in self.pages.drain() {
@@ -446,6 +471,7 @@ impl Browser {
             self.find_open = false;
             self.downloads_panel = None;
             self.extensions_open = false;
+            self.stop_offering(cx);
             self.close_menu(cx);
         }
         // A page of Arcus's own may have had a field with the keyboard, which is gone with it.
@@ -459,6 +485,10 @@ impl Browser {
                 self.start_history(window, cx);
             } else {
                 self.history_rows = Vec::new();
+            }
+            self.password_shown = None;
+            if internal == Some(InternalPage::Settings(SettingsPage::Passwords)) {
+                self.start_passwords(window, cx);
             }
         }
         self.fill_space_fields(window, cx);
@@ -579,6 +609,7 @@ impl Browser {
     fn drop_page(&mut self, id: Id) {
         let Some(LoadedPage { page, .. }) = self.pages.remove(&id) else { return };
         self.questions.retain(|question| !question.is_from(page.id()));
+        self.attempts.remove(&page.id());
         if self.is_downloading(page.id()) {
             page.set_hidden(true);
             page.set_muted(true);
@@ -628,15 +659,19 @@ impl Browser {
                 let before = std::mem::replace(&mut loaded.host, host.clone());
                 self.store.note_url(id, &url);
                 self.changed(window, cx);
-                // What a site asked for isn't to be answered on another.
+                // What a site asked for isn't to be answered on another. A login often ends on another, and what Arcus
+                // asks about its password says which it is for.
                 if before.is_some() && before != host {
-                    self.forget_questions(|question| question.is_from(page), window, cx);
+                    self.forget_questions(|question| question.is_from(page) && !question.is(AskKind::Password), window, cx);
                 }
             }
             PageEvent::Loading { loading, back, forward } => {
                 (loaded.loading, loaded.back, loaded.forward) = (loading, back, forward);
                 if loading {
                     loaded.progress = 0.;
+                    if is_selected {
+                        self.stop_offering(cx);
+                    }
                 }
                 cx.notify();
             }
@@ -681,6 +716,7 @@ impl Browser {
             }
             PageEvent::AskOver(kind) => self.forget_questions(|question| question.is_from(page) && question.is(kind), window, cx),
             PageEvent::Store(request, answer) => self.store_asked(page, request, answer, window, cx),
+            PageEvent::Login(frame, report) => self.login_reported(page, frame, report, window, cx),
             PageEvent::PickFiles(pick) => self.pick_files(pick, cx),
             PageEvent::Menu(menu) => {
                 if is_selected {
@@ -1216,6 +1252,7 @@ impl Render for Browser {
             .when(mode == SidebarMode::OnHover, |content| content.child(self.watch_mouse(cx)))
             .children(self.render_downloads(cx))
             .children(self.render_extensions_panel(cx))
+            .children(self.render_offer(cx))
             .children(self.render_toast())
             .children(self.render_own_question(cx))
             .children(self.render_command_bar(cx))

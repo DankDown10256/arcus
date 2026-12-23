@@ -400,6 +400,57 @@ fn french(text: &str) -> Option<&'static str> {
         }
         "Chrome Web Store" => "Chrome Web Store",
 
+        // Passwords
+        "Passwords" => "Mots de passe",
+        "Save the password of {} on {what}?" => "Enregistrer le mot de passe de {} sur {what} ?",
+        "Save the password for {}?" => "Enregistrer le mot de passe pour {} ?",
+        "Update the password of {} on {what}?" => "Mettre à jour le mot de passe de {} sur {what} ?",
+        "Update the password for {}?" => "Mettre à jour le mot de passe pour {} ?",
+        "Save" => "Enregistrer",
+        "Update" => "Mettre à jour",
+        "Not Now" => "Pas maintenant",
+        "Password saved" => "Mot de passe enregistré",
+        "No username" => "Sans identifiant",
+        "Search your passwords" => "Rechercher un mot de passe",
+        "Encrypted on this computer. The key is in your system's keyring." => "Chiffrés sur cet ordinateur. La clé est dans le trousseau du système.",
+        "Import passwords" => "Importer des mots de passe",
+        "In your other browser or password manager, export them to a CSV file. Then choose that file here." => {
+            "Dans votre autre navigateur ou gestionnaire de mots de passe, exportez-les en fichier CSV. Choisissez ensuite ce fichier ici."
+        }
+        "Choose a File…" => "Choisir un fichier…",
+        "No passwords could be read from this file" => "Aucun mot de passe lisible dans ce fichier",
+        "Your keyring couldn't be reached. Without it, Arcus keeps no passwords." => {
+            "Impossible d'accéder à votre trousseau. Sans lui, Arcus n'enregistre aucun mot de passe."
+        }
+        "The key of your passwords is no longer in the keyring, so they can't be read." => {
+            "La clé de vos mots de passe n'est plus dans le trousseau, ils sont donc illisibles."
+        }
+        "The file of your passwords couldn't be read" => "Impossible de lire le fichier de vos mots de passe",
+        "Your passwords couldn't be saved. Is the disk full?" => "Impossible d'enregistrer vos mots de passe. Le disque est-il plein ?",
+        "Start Over…" => "Repartir de zéro…",
+        "Start over without these passwords?" => "Repartir sans ces mots de passe ?",
+        "The unreadable file stays in Arcus's folder, under another name." => "Le fichier illisible reste dans le dossier d'Arcus, sous un autre nom.",
+        "Start Over" => "Repartir de zéro",
+        "Opening the keyring…" => "Ouverture du trousseau…",
+        "No passwords yet" => "Aucun mot de passe pour l'instant",
+        "No password matches" => "Aucun mot de passe correspondant",
+        "{} more. Search to find them." => "Encore {}. Utilisez la recherche pour les trouver.",
+        "Delete the exported file?" => "Supprimer le fichier exporté ?",
+        "{} passwords imported." => "{} mots de passe importés.",
+        "{} were here already with another password, which stays." => "{} étaient déjà là avec un autre mot de passe, qui est conservé.",
+        "{} lines had no website or no password." => "{} lignes n'avaient pas de site ou pas de mot de passe.",
+        "{} holds them in plain text: anyone who opens it can read them." => "{} les contient en clair : toute personne qui l'ouvre peut les lire.",
+        "Delete File" => "Supprimer le fichier",
+        "Keep" => "Garder",
+        "The file couldn't be deleted" => "Impossible de supprimer le fichier",
+        "The exported file is deleted" => "Le fichier exporté est supprimé",
+        "Show Password" => "Afficher le mot de passe",
+        "Hide Password" => "Masquer le mot de passe",
+        "Copy Password" => "Copier le mot de passe",
+        "Copied the password" => "Mot de passe copié",
+        "Delete Password" => "Supprimer le mot de passe",
+        "Delete this password?" => "Supprimer ce mot de passe ?",
+
         "12 hours" => "12 heures",
         "24 hours" => "24 heures",
         "7 days" => "7 jours",
@@ -460,7 +511,7 @@ mod tests {
 
     #[test]
     fn gaps_survive_the_translation() {
-        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Sign in to {}", "Sign in to the proxy {}", "Colors of {}", "{} pages, kept on this computer.", "{} bookmarks imported", "Read and change what is on {}", "Add {}?", "Remove {}?", "{} is ready"] {
+        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Sign in to {}", "Sign in to the proxy {}", "Colors of {}", "{} pages, kept on this computer.", "{} bookmarks imported", "Read and change what is on {}", "Add {}?", "Remove {}?", "{} is ready", "Save the password of {} on {what}?", "Update the password of {} on {what}?", "{} passwords imported."] {
             let french = french(text).unwrap();
             assert_eq!(french.matches("{}").count(), 1, "{text}");
             assert_eq!(french.contains("{what}"), text.contains("{what}"), "{text}");
