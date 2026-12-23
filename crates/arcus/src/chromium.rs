@@ -763,8 +763,12 @@ wrap_render_process_handler! {
     impl RenderProcessHandler {
         // Runs before any script of the page, and before Chromium adds what extensions and the store can call.
         fn on_context_created(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, context: Option<&mut V8Context>) {
-            if let Some(context) = context {
-                context.eval(Some(&CefString::from(NO_STORE_INSTALL)), None, 0, None, None);
+            let Some(context) = context else { return };
+            // Without a place for both of these, CEF runs nothing and says nothing.
+            let (mut result, mut exception) = (None, None);
+            if context.eval(Some(&CefString::from(NO_STORE_INSTALL)), None, 0, Some(&mut result), Some(&mut exception)) == 0 {
+                let why = exception.map(|exception| owned(&exception.message())).unwrap_or_default();
+                eprintln!("The web store's install couldn't be turned off: {why}");
             }
         }
     }
