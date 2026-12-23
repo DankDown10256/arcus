@@ -5,7 +5,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use arcus_core::{
@@ -29,7 +29,7 @@ use arcus_core::{
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
     Animation, AnimationExt, ClipboardItem, Context, CursorStyle, Decorations, DispatchPhase, DragMoveEvent, Empty, Entity, FocusHandle, HitboxBehavior, Image, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, ResizeEdge, SharedString, Size, Subscription, Task, Window,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, ResizeEdge, SharedString, Size, StyleRefinement, Subscription, Task, Window,
     WindowAppearance, WindowBounds, canvas, div, ease_out_quint, prelude::*, px,
 };
 
@@ -43,7 +43,7 @@ use crate::{
     page_view::PageView,
     passwords::{Attempt, Offer, Vault, Waiting},
     questions::Question,
-    sidebar::moves_window,
+    sidebar::{SidebarView, moves_window},
     style::{Look, shadow},
     text_field::{Changed, TextField},
     updates::Update,
@@ -62,6 +62,9 @@ const EXTENSIONS_FILE: &str = "extensions.json";
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 const TOAST_TIME: Duration = Duration::from_secs(4);
 const AUTO_ARCHIVE_EVERY: Duration = Duration::from_secs(600);
+/// How long a tab has to be left alone to go in eco.
+const ECO_AFTER: Duration = Duration::from_secs(120);
+const ECO_CHECK_EVERY: Duration = Duration::from_secs(20);
 
 /// An action on the tab in front or the window, as the keyboard sends it.
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -161,6 +164,10 @@ pub struct LoadedPage {
     loading: bool,
     /// Also when it is muted.
     playing: bool,
+    /// When it last loaded something or played a sound. Between two songs there is a silence.
+    last_active: Instant,
+    /// It was given files, and may still be sending them.
+    has_files: bool,
     progress: f64,
     pub back: bool,
     pub forward: bool,
@@ -207,6 +214,7 @@ pub struct Browser {
 
     pub look: Look,
     pub page_view: Entity<PageView>,
+    sidebar_view: Entity<SidebarView>,
     pub command_bar: Option<CommandBar>,
     pub command_field: Entity<TextField>,
     pub find_open: bool,
@@ -249,6 +257,8 @@ pub fn is_dark(window: &Window) -> bool {
 impl Browser {
     pub fn new(saved: Saved, engine: Engine, mut events: UnboundedReceiver<Event>, urls: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page_view = cx.new(|cx| PageView::new(window, cx));
+        let this = cx.entity();
+        let sidebar_view = cx.new(|cx| SidebarView::new(&this, cx));
         let command_field = cx.new(TextField::new);
         let find_field = cx.new(TextField::new);
         let history_field = cx.new(TextField::new);
@@ -296,6 +306,15 @@ impl Browser {
             }
         })
         .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ECO_CHECK_EVERY).await;
+                if this.update(cx, |this, cx| this.rest_pages(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         let settings = saved.settings_file.settings();
         let look = Look::new(saved.store.focused_space().theme.paint_as(settings.website_appearance.forces_dark(), is_dark(window)));
@@ -328,6 +347,7 @@ impl Browser {
             downloads_focus: cx.focus_handle(),
             look,
             page_view,
+            sidebar_view,
             command_bar: None,
             command_field,
             find_open: false,
@@ -629,7 +649,20 @@ impl Browser {
         // `PageView::show` is what brings a page out.
         page.set_hidden(true);
         page.set_dark(self.settings.website_appearance.forces_dark());
-        self.pages.insert(id, LoadedPage { page, profile, title: String::new(), host: None, loading: false, playing: false, progress: 0., back: false, forward: false });
+        let loaded = LoadedPage {
+            page,
+            profile,
+            title: String::new(),
+            host: None,
+            loading: false,
+            playing: false,
+            last_active: Instant::now(),
+            has_files: false,
+            progress: 0.,
+            back: false,
+            forward: false,
+        };
+        self.pages.insert(id, loaded);
     }
 
     fn drop_page(&mut self, id: Id) {
@@ -672,7 +705,7 @@ impl Browser {
         match event {
             PageEvent::Painted => {
                 if is_selected {
-                    self.page_view.update(cx, |view, cx| view.painted(window, cx));
+                    self.page_view.update(cx, |_, cx| cx.notify());
                 }
             }
             PageEvent::Title(title) => {
@@ -693,6 +726,7 @@ impl Browser {
             }
             PageEvent::Loading { loading, back, forward } => {
                 (loaded.loading, loaded.back, loaded.forward) = (loading, back, forward);
+                loaded.last_active = Instant::now();
                 if loading {
                     loaded.progress = 0.;
                     if is_selected {
@@ -706,6 +740,7 @@ impl Browser {
                 cx.notify();
             }
             PageEvent::Loaded(url) => {
+                loaded.has_files = false;
                 self.history.visited(&url, &loaded.title, Timestamp::now());
                 self.fill_history(cx);
                 self.save_soon(cx);
@@ -748,7 +783,10 @@ impl Browser {
             PageEvent::AskOver(kind) => self.forget_questions(|question| question.is_from(page) && question.is(kind), window, cx),
             PageEvent::Store(request, answer) => self.store_asked(page, request, answer, window, cx),
             PageEvent::Login(frame, report) => self.login_reported(page, frame, report, window, cx),
-            PageEvent::PickFiles(pick) => self.pick_files(pick, cx),
+            PageEvent::PickFiles(pick) => {
+                loaded.has_files = true;
+                self.pick_files(pick, cx);
+            }
             PageEvent::Menu(menu) => {
                 if is_selected {
                     self.show_page_menu(id, menu, cx);
@@ -769,7 +807,7 @@ impl Browser {
                 }
             }
             PageEvent::Sound(playing) => {
-                loaded.playing = playing;
+                (loaded.playing, loaded.last_active) = (playing, Instant::now());
                 cx.notify();
             }
             PageEvent::Matches(count) => {
@@ -875,6 +913,33 @@ impl Browser {
             self.drop_pages(&gone);
             self.changed(window, cx);
         }
+    }
+
+    /// Puts the tabs left alone in eco. Selecting one brings it back as it was, without loading it again.
+    fn rest_pages(&self, cx: &mut Context<Self>) {
+        for loaded in self.pages.values() {
+            let page = &loaded.page;
+            let Some(hidden_for) = page.hidden_for() else { continue };
+            // Going back and forth between two tabs shows them whole.
+            if hidden_for >= ECO_CHECK_EVERY {
+                page.shrink_frame();
+            }
+            let is_busy = hidden_for < ECO_AFTER
+                || loaded.loading
+                || loaded.playing
+                || loaded.has_files
+                || loaded.last_active.elapsed() < ECO_AFTER
+                || self.is_downloading(page.id())
+                || self.questions.iter().any(|question| question.is_from(page.id()));
+            if !is_busy {
+                page.rest();
+            }
+        }
+        let give_back = async {
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            crate::memory::give_back();
+        };
+        cx.background_executor().spawn(give_back).detach();
     }
 
     pub fn delete_folder(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
@@ -1158,7 +1223,13 @@ impl Browser {
         .inset_0()
     }
 
-    fn render_floating_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Drawn again only when something in `Browser` changed, not each time the page paints.
+    fn sidebar(&self) -> impl IntoElement {
+        let place = StyleRefinement::default().flex_none().w(px(self.store.session().sidebar_width as f32)).h_full();
+        self.sidebar_view.clone().cached(place)
+    }
+
+    fn render_floating_sidebar(&self) -> impl IntoElement {
         let away = -(self.store.session().sidebar_width as f32 + FLOATING_MARGIN);
         div()
             .id("floating-sidebar")
@@ -1169,7 +1240,7 @@ impl Browser {
             .rounded(px(WINDOW_CORNER))
             .bg(self.look.window())
             .shadow(shadow(4., 18., 0.28))
-            .child(self.render_sidebar(window, cx))
+            .child(self.sidebar())
             .child(self.render_sidebar_edge())
             .with_animation("slide-in", Animation::new(SLIDE_TIME).with_easing(ease_out_quint()), move |sidebar, done| {
                 sidebar.left(px(away + (FLOATING_MARGIN - away) * done))
@@ -1272,14 +1343,14 @@ impl Render for Browser {
                     cx.notify();
                 }
             }))
-            .when(sidebar, |content| content.child(self.render_sidebar(window, cx)))
+            .when(sidebar, |content| content.child(self.sidebar()))
             .child(self.render_page(sidebar, bare, window, cx))
             .when(sidebar, |content| content.child(self.render_sidebar_edge()))
             // With the sidebar away, the room above the page is what moves the window.
             .when(!sidebar && !bare, |content| {
                 content.child(moves_window(div()).absolute().top_0().left_0().right_0().h(px(PAGE_MARGIN)))
             })
-            .when(floating, |content| content.child(self.render_floating_sidebar(window, cx)))
+            .when(floating, |content| content.child(self.render_floating_sidebar()))
             .when(mode == SidebarMode::OnHover, |content| content.child(self.watch_mouse(cx)))
             .children(self.render_downloads(cx))
             .children(self.render_extensions_panel(cx))

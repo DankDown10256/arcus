@@ -14,7 +14,7 @@ use arcus_core::{
     typed_url,
 };
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Transformation, Window,
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Div, Entity, FontWeight, MouseButton, MouseDownEvent, SharedString, Subscription, Transformation, WeakEntity, Window,
     WindowButton, WindowControlArea, div, img, percentage, prelude::*, px,
 };
 
@@ -44,6 +44,25 @@ pub fn moves_window(element: Div) -> Div {
             window.start_window_move();
         }
     })
+}
+
+/// The sidebar as a view of its own, so that GPUI can keep it from one frame to the next.
+pub struct SidebarView {
+    browser: WeakEntity<Browser>,
+    _changes: Subscription,
+}
+
+impl SidebarView {
+    pub fn new(browser: &Entity<Browser>, cx: &mut Context<Self>) -> Self {
+        SidebarView { browser: browser.downgrade(), _changes: cx.observe(browser, |_, _, cx| cx.notify()) }
+    }
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The window only closes after its last frame, so there is a browser to draw.
+        self.browser.update(cx, |browser, cx| browser.render_sidebar(window, cx).into_any_element()).unwrap_or_else(|_| div().into_any_element())
+    }
 }
 
 impl Browser {

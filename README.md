@@ -18,6 +18,9 @@ It is a young browser, and it has been used more on Linux than on Windows. If so
 - A command bar for addresses, searches, open tabs, history and commands. It completes the addresses you use and finds
   your past searches, from the history on your computer only
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
+- Tabs go in eco after two minutes in the background: they stop using the processor and give memory back. They come
+  back as you left them, without loading again. Those that play sound, use your microphone or camera, download, were
+  given files, or may send you notifications stay awake
 - An icon on the tabs that play sound, to mute them in one click. Clear leaves them open
 - Find in page, zoom, developer tools
 - Site permissions, asked once for each site. `arcus::settings/privacy` lists your answers and takes them back
@@ -205,6 +208,23 @@ or another with the Secret Service on Linux, the Credential Manager on Windows. 
 
 Chromium paints each page into memory and Arcus copies it to the screen, so large videos cost more than in a
 regular browser.
+
+## Memory and processor
+
+One real session on Linux: 17 tabs, all of them loaded at startup, and two extensions.
+
+| | All tabs awake | In eco | |
+|---|---|---|---|
+| Memory, everything | 2.90 GB | 2.63 GB | 9% less |
+| Pages and extensions | 2.30 GB | 2.09 GB | 9% less |
+| Window and Chromium's main process | 295 MB | 272 MB | 8% less |
+| Drawing process | 123 MB | 124 MB | |
+| Processor, everything | 12.5% of a core | 5.6% of a core | 55% less |
+| Processor, the 16 page processes that went to sleep | 2.4% of a core | 0.1% of a core | |
+
+Measured in December 2026 on a Ryzen 7 170 with 20 GB of memory. Memory is what Linux calls PSS, which counts shared
+memory once. The numbers are medians: "awake" of the second minute after startup, "in eco" of the sixth to the eighth.
+Part of the difference is pages that had finished loading. Three page processes still used the processor at times.
 
 ## Your data
 

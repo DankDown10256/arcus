@@ -13,6 +13,8 @@ mod favicons;
 mod history;
 mod keyring;
 mod keys;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod memory;
 mod menu;
 mod page_view;
 mod passwords;
@@ -114,6 +116,8 @@ fn start(sandbox: Sandbox) -> i32 {
     if let Some(code) = chromium::ran_as_helper(sandbox) {
         return code;
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    memory::prepare();
     #[cfg(target_os = "windows")]
     draw_at_any_scale();
     wait_for_the_one_before();

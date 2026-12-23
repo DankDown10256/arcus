@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::{
-    chromium::{Frames, Page},
+    chromium::{Frames, PREVIEW, Page},
     keys,
 };
 
@@ -115,12 +115,11 @@ impl PageView {
         true
     }
 
-    /// Takes the page's new pixels.
-    pub fn painted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes the page's new pixels. Only when the window draws, so that Chromium knows when nobody sees them.
+    fn take_frames(&mut self, window: &mut Window) {
         if let Some(page) = &self.page {
             let frames = page.frames();
             self.replace_frames(frames, window);
-            cx.notify();
         }
     }
 
@@ -409,7 +408,8 @@ impl EntityInputHandler for PageView {
 }
 
 impl Render for PageView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.take_frames(window);
         let (view, drawn) = (cx.entity(), cx.entity());
         div()
             .key_context("Page")
@@ -454,8 +454,8 @@ fn paint(
     window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
 
     // At its own size, not the card's: while the window is resized the last frame is cut or short, never stretched.
-    let scale = window.scale_factor();
-    let mut draw = |image: Arc<RenderImage>, origin: Point<Pixels>, corner: Pixels| {
+    let screen = window.scale_factor();
+    let mut draw = |image: Arc<RenderImage>, origin: Point<Pixels>, corner: Pixels, scale: f32| {
         let pixels = image.size(0);
         let picture = Bounds::new(
             origin,
@@ -471,10 +471,12 @@ fn paint(
         }
     };
     if let Some(image) = frames.view {
-        draw(image, bounds.origin, corner);
+        // A page back from eco is blurry until it paints, a few hundredths of a second later.
+        let scale = if frames.is_preview { screen / PREVIEW as f32 } else { screen };
+        draw(image, bounds.origin, corner, scale);
     }
     if let Some((image, (x, y))) = frames.popup {
-        draw(image, bounds.origin + point(px(x), px(y)), px(0.));
+        draw(image, bounds.origin + point(px(x), px(y)), px(0.), screen);
     }
     window.set_cursor_style(cursor, hitbox);
 

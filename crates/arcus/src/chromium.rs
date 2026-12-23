@@ -35,6 +35,11 @@ use crate::keys;
 const WHITE: u32 = 0xFFFF_FFFF;
 const FAVICON_SIZE: u32 = 64;
 const PRECISE_SCROLL: u32 = 1 << 14;
+const FRAME_RATE: i32 = 60;
+/// How many frames in a row the window can leave before Chromium slows down: it is minimized or covered.
+const MOST_UNSEEN: u32 = 30;
+/// How much smaller each side of the picture kept of a page in eco is.
+pub const PREVIEW: u32 = 4;
 
 /// Browsers Chromium still has open. It can only shut down once they are gone.
 static OPEN: AtomicUsize = AtomicUsize::new(0);
@@ -362,7 +367,7 @@ fn windowless() -> WindowInfo {
 }
 
 fn browser_settings() -> BrowserSettings {
-    BrowserSettings { windowless_frame_rate: 60, background_color: WHITE, ..Default::default() }
+    BrowserSettings { windowless_frame_rate: FRAME_RATE, background_color: WHITE, ..Default::default() }
 }
 
 // A page
@@ -386,6 +391,8 @@ pub struct Shared {
     downloads: Mutex<HashMap<u32, DownloadItemCallback>>,
     /// The questions about the microphone and the camera that have no answer yet.
     waiting: Mutex<Vec<Waiting>>,
+    /// Hears the answers of the developer tools, once eco has needed them. It holds the page, so it goes when that closes.
+    answers: Mutex<Option<Registration>>,
 }
 
 /// With what each request was for. The question owns them: once it is gone, so are they, which is a no.
@@ -404,12 +411,25 @@ struct PageState {
     pending: Option<String>,
     selection: String,
     muted: bool,
-    hidden: bool,
+    /// Since when, if it is.
+    hidden: Option<Instant>,
+    /// It is in eco: nothing in it runs until it is shown again.
+    frozen: bool,
+    /// The number of the question `Page::rest` asked it.
+    rest_asked: Option<i32>,
+    /// It has the microphone or the camera.
+    capturing: bool,
     focused: bool,
     zoom: f64,
     /// What `prefers-color-scheme` says. None is the system's.
     dark: Option<bool>,
     closed: bool,
+}
+
+impl PageState {
+    fn can_rest(&self) -> bool {
+        self.hidden.is_some() && !self.frozen && !self.capturing && !self.closed
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -424,8 +444,16 @@ pub struct Frames {
     pub view: Option<Arc<RenderImage>>,
     /// An open <select>, which Chromium paints apart: its pixels and its corner in the page.
     pub popup: Option<(Arc<RenderImage>, (f32, f32))>,
+    /// `view` is `PREVIEW` times smaller than the page, to have something to show until it paints again.
+    pub is_preview: bool,
     popup_corner: (f32, f32),
     told: bool,
+    /// Painted since the interface last looked.
+    unseen: u32,
+    /// Too many were, so the last ones weren't kept.
+    late: bool,
+    /// Chromium was asked to slow down.
+    slow: bool,
 }
 
 impl Shared {
@@ -470,7 +498,10 @@ impl Page {
                 pending: None,
                 selection: String::new(),
                 muted,
-                hidden: false,
+                hidden: None,
+                frozen: false,
+                rest_asked: None,
+                capturing: false,
                 focused: false,
                 zoom: 1.0,
                 dark: None,
@@ -480,6 +511,7 @@ impl Page {
             frames: Mutex::default(),
             downloads: Mutex::default(),
             waiting: Mutex::default(),
+            answers: Mutex::default(),
         }))
     }
 
@@ -493,11 +525,54 @@ impl Page {
 
     pub fn frames(&self) -> Frames {
         let mut frames = lock(&self.0.frames);
-        frames.told = false;
-        frames.clone()
+        (frames.told, frames.unseen) = (false, 0);
+        let late = std::mem::take(&mut frames.late);
+        let taken = frames.clone();
+        drop(frames);
+        if late && let Some(host) = self.0.host() {
+            host.set_windowless_frame_rate(FRAME_RATE);
+            host.invalidate(PaintElementType::VIEW);
+        }
+        taken
+    }
+
+    /// Keeps only a small picture of a hidden page. A whole one takes 8 MB in a Full HD window.
+    pub fn shrink_frame(&self) {
+        let view = {
+            let frames = lock(&self.0.frames);
+            frames.view.clone().filter(|_| !frames.is_preview)
+        };
+        let Some(view) = view else { return };
+        let small = shrunk(&view);
+        let mut frames = lock(&self.0.frames);
+        // Unless it painted meanwhile.
+        if small.is_some() && frames.view.as_ref().is_some_and(|now| Arc::ptr_eq(now, &view)) {
+            (frames.view, frames.is_preview) = (small, true);
+        }
+    }
+
+    /// How long it has been hidden. None when it isn't.
+    pub fn hidden_for(&self) -> Option<Duration> {
+        lock(&self.0.state).hidden.map(|since| since.elapsed())
+    }
+
+    /// Puts a hidden page in eco: its scripts stop and Chromium gives back the memory it can. It keeps everything else,
+    /// so it goes on where it was once it is shown. Nothing happens if the page has a reason to go on.
+    pub fn rest(&self) {
+        if lock(&self.0.state).can_rest() {
+            post_task(ThreadId::UI, Some(&mut AskToRest::new(self.0.clone())));
+        }
+    }
+
+    fn wake(&self) {
+        let was_frozen = std::mem::take(&mut lock(&self.0.state).frozen);
+        if was_frozen && let Some(host) = self.0.host() {
+            set_frozen(&host, false);
+        }
     }
 
     pub fn load(&self, url: &str) {
+        self.wake();
         match self.0.browser().and_then(|browser| browser.main_frame()) {
             Some(frame) => frame.load_url(Some(&CefString::from(url))),
             None => lock(&self.0.state).pending = Some(url.to_owned()),
@@ -505,6 +580,7 @@ impl Page {
     }
 
     pub fn reload(&self, bypass_cache: bool) {
+        self.wake();
         if let Some(browser) = self.0.browser() {
             if bypass_cache { browser.reload_ignore_cache() } else { browser.reload() }
         }
@@ -559,12 +635,21 @@ impl Page {
 
     /// A hidden page stops painting.
     pub fn set_hidden(&self, hidden: bool) {
-        if std::mem::replace(&mut lock(&self.0.state).hidden, hidden) == hidden {
-            return;
+        {
+            let mut state = lock(&self.0.state);
+            if state.hidden.is_some() == hidden {
+                return;
+            }
+            state.hidden = hidden.then(Instant::now);
+        }
+        if !hidden {
+            self.wake();
         }
         if let Some(host) = self.0.host() {
-            host.was_hidden(hidden.into());
-            if !hidden {
+            if hidden {
+                hide(&host);
+            } else {
+                host.was_hidden(0);
                 host.invalidate(PaintElementType::VIEW);
             }
         }
@@ -760,6 +845,14 @@ fn mouse((x, y): (f32, f32), modifiers: u32) -> MouseEvent {
     MouseEvent { x: x as i32, y: y as i32, modifiers }
 }
 
+/// Chromium keeps the buffers a page was painted in, about two frames, for as long as it stays hidden. It only starts
+/// with new ones when the page is shown, so this shows it for an instant.
+fn hide(host: &BrowserHost) {
+    for hidden in [1, 0, 1] {
+        host.was_hidden(hidden);
+    }
+}
+
 /// CEF has no setting for this, but the developer tools do. It lasts as long as the page, also when it goes to
 /// another address.
 fn prefer_dark(host: &BrowserHost, dark: Option<bool>) {
@@ -773,6 +866,89 @@ fn prefer_dark(host: &BrowserHost, dark: Option<bool>) {
     }
     params.set_list(Some(&text("features")), Some(&mut features));
     host.execute_dev_tools_method(0, Some(&text("Emulation.setEmulatedMedia")), Some(&mut params));
+}
+
+/// Chromium only freezes hidden pages.
+fn set_frozen(host: &BrowserHost, frozen: bool) {
+    let Some(mut params) = dictionary_value_create() else { return };
+    params.set_string(Some(&CefString::from("state")), Some(&CefString::from(if frozen { "frozen" } else { "active" })));
+    host.execute_dev_tools_method(0, Some(&CefString::from("Page.setWebLifecycleState")), Some(&mut params));
+}
+
+/// Whether nothing of the site holds a lock. A page that stopped with one would block the site's other tabs.
+const NO_LOCKS: &str = "navigator.locks ? navigator.locks.query().then(locks => !locks.held.length) : true";
+
+wrap_task! {
+    struct AskToRest {
+        page: Arc<Shared>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let Some(host) = self.page.host() else { return };
+            let url = {
+                let state = lock(&self.page.state);
+                if !state.can_rest() {
+                    return;
+                }
+                CefString::from(state.url.as_str())
+            };
+            // Messages from a site that may notify have to arrive.
+            let notifies = |context: RequestContext| context.content_setting(Some(&url), Some(&url), ContentSettingTypes::NOTIFICATIONS) == ContentSettingValues::ALLOW;
+            if host.request_context().is_none_or(notifies) {
+                return;
+            }
+            if lock(&self.page.answers).is_none() {
+                let answers = host.add_dev_tools_message_observer(Some(&mut PageAnswers::new(self.page.clone())));
+                *lock(&self.page.answers) = answers;
+            }
+            let Some(mut params) = dictionary_value_create() else { return };
+            params.set_string(Some(&CefString::from("expression")), Some(&CefString::from(NO_LOCKS)));
+            params.set_bool(Some(&CefString::from("awaitPromise")), 1);
+            params.set_bool(Some(&CefString::from("returnByValue")), 1);
+            let number = host.execute_dev_tools_method(0, Some(&CefString::from("Runtime.evaluate")), Some(&mut params));
+            lock(&self.page.state).rest_asked = (number != 0).then_some(number);
+        }
+    }
+}
+
+wrap_dev_tools_message_observer! {
+    struct PageAnswers {
+        page: Arc<Shared>,
+    }
+
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: i32, success: i32, result: Option<&[u8]>) {
+            if lock(&self.page.state).rest_asked.take_if(|asked| *asked == message_id).is_none() || success == 0 {
+                return;
+            }
+            let answer: Option<serde_json::Value> = result.and_then(|result| serde_json::from_slice(result).ok());
+            if answer.is_some_and(|answer| answer["result"]["value"] == true) {
+                post_task(ThreadId::UI, Some(&mut Freeze::new(self.page.clone())));
+            }
+        }
+    }
+}
+
+wrap_task! {
+    struct Freeze {
+        page: Arc<Shared>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let Some(host) = self.page.host() else { return };
+            {
+                // It may be on screen again. If it comes back right after this, `Page::wake` undoes it.
+                let mut state = lock(&self.page.state);
+                if !state.can_rest() {
+                    return;
+                }
+                state.frozen = true;
+            }
+            set_frozen(&host, true);
+        }
+    }
 }
 
 /// Chromium's way to say "wherever the caret is".
@@ -799,7 +975,23 @@ unsafe fn picture(pixels: *const u8, width: i32, height: i32) -> Option<Arc<Rend
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
 }
 
+fn shrunk(picture: &RenderImage) -> Option<Arc<RenderImage>> {
+    let size = picture.size(0);
+    let (width, height) = (u32::try_from(size.width.0).ok()?, u32::try_from(size.height.0).ok()?);
+    let whole = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, picture.as_bytes(0)?)?;
+    let small = image::imageops::thumbnail(&whole, width.div_ceil(PREVIEW), height.div_ceil(PREVIEW));
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(small)])))
+}
+
 // The process
+
+/// Adds to a switch that takes a list, after what was given by hand.
+fn add_to_switch(command_line: &CommandLine, switch: &str, more: &str) {
+    let switch = CefString::from(switch);
+    let others = owned(&command_line.switch_value(Some(&switch)));
+    let all = if others.is_empty() { more.to_owned() } else { format!("{others},{more}") };
+    command_line.append_switch_with_value(Some(&switch), Some(&CefString::from(all.as_str())));
+}
 
 #[derive(Clone)]
 struct Link {
@@ -821,17 +1013,16 @@ wrap_app! {
             // FedCM is the browser's own "Sign in with Google" dialog. It needs a Chrome window to show in, and
             // without one Chromium crashes. With it off, sites use their sign-in popup.
             for switch in ["disable-features", "disable-blink-features"] {
-                let switch = CefString::from(switch);
-                let others = owned(&command_line.switch_value(Some(&switch)));
-                let all = if others.is_empty() { "FedCm".to_owned() } else { format!("{others},FedCm") };
-                command_line.append_switch_with_value(Some(&switch), Some(&CefString::from(all.as_str())));
+                add_to_switch(command_line, switch, "FedCm");
+            }
+            // A page in eco gives memory back at once.
+            add_to_switch(command_line, "enable-features", "MemoryPurgeOnFreeze");
+            if cfg!(target_os = "linux") {
+                // Chromium keeps an empty process ready for the next site. Linux starts one fast enough without.
+                add_to_switch(command_line, "disable-features", "SpareRendererForSitePerProcess");
             }
             if !self.extensions.is_empty() {
-                // Added to those given by hand.
-                let switch = CefString::from("load-extension");
-                let others = owned(&command_line.switch_value(Some(&switch)));
-                let all = if others.is_empty() { self.extensions.clone() } else { format!("{others},{}", self.extensions) };
-                command_line.append_switch_with_value(Some(&switch), Some(&CefString::from(all.as_str())));
+                add_to_switch(command_line, "load-extension", &self.extensions);
             }
             let switch = CefString::from("password-store");
             // One given by hand wins.
@@ -1177,14 +1368,30 @@ wrap_render_handler! {
             }
         }
 
-        fn on_paint(&self, _browser: Option<&mut Browser>, type_: PaintElementType, _dirty: Option<&[Rect]>, buffer: *const u8, width: i32, height: i32) {
+        fn on_paint(&self, browser: Option<&mut Browser>, type_: PaintElementType, _dirty: Option<&[Rect]>, buffer: *const u8, width: i32, height: i32) {
+            if type_ == PaintElementType::VIEW {
+                let (late, was_slow) = {
+                    let mut frames = lock(&self.page.frames);
+                    frames.unseen += 1;
+                    let late = frames.told && frames.unseen > MOST_UNSEEN;
+                    frames.late = late;
+                    (late, std::mem::replace(&mut frames.slow, late))
+                };
+                if late != was_slow && let Some(host) = browser.and_then(|browser| browser.host()) {
+                    host.set_windowless_frame_rate(if late { 1 } else { FRAME_RATE });
+                }
+                // `Page::frames` asks for it again.
+                if late {
+                    return;
+                }
+            }
             // SAFETY: CEF's own buffer and its size, read before returning.
             let Some(picture) = (unsafe { picture(buffer, width, height) }) else { return };
             self.page.painted(|frames| {
                 if type_ == PaintElementType::POPUP {
                     frames.popup = Some((picture, frames.popup_corner));
                 } else {
-                    frames.view = Some(picture);
+                    (frames.view, frames.is_preview) = (Some(picture), false);
                 }
             });
         }
@@ -1241,7 +1448,7 @@ wrap_life_span_handler! {
             *lock(&self.page.browser) = Some(browser.clone());
             let (pending, muted, hidden, focused, zoom, dark, closed) = {
                 let mut state = lock(&self.page.state);
-                (state.pending.take(), state.muted, state.hidden, state.focused, state.zoom, state.dark, state.closed)
+                (state.pending.take(), state.muted, state.hidden.is_some(), state.focused, state.zoom, state.dark, state.closed)
             };
             let Some(host) = browser.host() else { return };
             if closed {
@@ -1250,7 +1457,7 @@ wrap_life_span_handler! {
             }
             host.set_audio_muted(muted.into());
             if hidden {
-                host.was_hidden(1);
+                hide(&host);
             }
             if focused {
                 host.set_focus(1);
@@ -1272,6 +1479,8 @@ wrap_life_span_handler! {
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             let browser = lock(&self.page.browser).take();
             drop(browser);
+            let answers = lock(&self.page.answers).take();
+            drop(answers);
             if !lock(&self.page.state).closed {
                 self.page.send(PageEvent::Closed);
             }
@@ -1337,6 +1546,10 @@ wrap_display_handler! {
 
         fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
             self.page.send(PageEvent::Fullscreen(fullscreen != 0));
+        }
+
+        fn on_media_access_change(&self, _browser: Option<&mut Browser>, has_video_access: i32, has_audio_access: i32) {
+            lock(&self.page.state).capturing = has_video_access != 0 || has_audio_access != 0;
         }
 
         fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
