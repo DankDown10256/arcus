@@ -21,8 +21,8 @@ RequestExecutionLevel user
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "French"
 
-LangString WELCOME ${LANG_ENGLISH} "This is a test version of Arcus, a web browser.$\r$\n$\r$\nChromium's sandbox is off on Windows for now, so only open sites you trust, and don't use it as your main browser."
-LangString WELCOME ${LANG_FRENCH} "Ceci est une version de test d'Arcus, un navigateur web.$\r$\n$\r$\nLa sandbox de Chromium est désactivée sous Windows pour l'instant : n'ouvrez que des sites de confiance, et ne l'utilisez pas comme navigateur principal."
+LangString WELCOME ${LANG_ENGLISH} "This installs Arcus, a web browser with its tabs in a sidebar, for your user only.$\r$\n$\r$\nIf Arcus is already installed, it is updated. Your tabs and settings stay."
+LangString WELCOME ${LANG_FRENCH} "Ceci installe Arcus, un navigateur web avec ses onglets dans une barre latérale, pour votre compte uniquement.$\r$\n$\r$\nSi Arcus est déjà installé, il est mis à jour. Vos onglets et vos réglages restent."
 LangString RUNNING ${LANG_ENGLISH} "Arcus is running. Quit it, then try again."
 LangString RUNNING ${LANG_FRENCH} "Arcus est ouvert. Quittez-le, puis réessayez."
 
@@ -48,6 +48,7 @@ FunctionEnd
 Section
   SetOutPath "$INSTDIR"
   File "${BUILD}\arcus.exe"
+  ; Arcus itself is arcus.dll, which arcus.exe starts.
   File "${BUILD}\*.dll"
   File "${BUILD}\*.pak"
   File "${BUILD}\icudtl.dat"

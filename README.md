@@ -6,10 +6,8 @@ idea.
 Arcus is a Rust port of [Cra](https://github.com/crabrowser/cra), which does this on the Mac. The interface is
 drawn with [GPUI](https://www.gpui.rs) and the pages are rendered by Chromium.
 
-**Windows support is experimental, and Chromium's sandbox is off there.** A malicious page that gets through a flaw
-in Chromium would have the same access to your computer as you do. Only open sites you trust with it for now.
-
-It is an early version. Expect bugs, and don't make it your main browser yet.
+It is a young browser, and it has been used more on Linux than on Windows. If something breaks, please
+[open an issue](https://github.com/dankdown10256/arcus/issues).
 
 ## What it does
 
@@ -135,6 +133,9 @@ CEF_PATH=~/.local/share/cef-codecs cargo run -p arcus
 The first command downloads Chromium if it isn't there yet. `CEF_PATH` is where it is kept, so `cargo clean` doesn't
 make you download it again. Without it, you get CEF's official build, where many videos don't play.
 
+On Windows, `cargo run` starts Arcus without Chromium's sandbox, so only open sites you trust with it. An installed
+Arcus has the sandbox.
+
 To try things without touching your own tabs, use another data folder:
 
 ```sh
@@ -167,7 +168,7 @@ The rest are in `arcus::settings/shortcuts`.
 - Chrome extensions, ad blocking, and Widevine, so no Netflix or Spotify
 - Split view, importing history and passwords from other browsers, sync, changing the shortcuts
 - The browser's own "Sign in with Google" dialog (FedCM). It is off, and sites use their popup
-- On Windows: Chromium's sandbox, an icon, and being offered as the default browser
+- On Windows: Arcus's own icon, and being offered as the default browser
 
 Chromium paints each page into memory and Arcus copies it to the screen, so large videos cost more than in a
 regular browser.
@@ -200,6 +201,9 @@ cargo test -p arcus-core
 
 `crates/arcus` is the app. Start with `browser.rs` for the window and the commands, and `chromium.rs` for the
 engine. `xtask` installs Arcus and makes the Windows installer.
+
+On Windows, Chromium's sandbox only works for a program made by CEF. So the installed `arcus.exe` is CEF's
+`bootstrap.exe`, and Arcus is the `arcus.dll` it loads.
 
 ## Credits
 

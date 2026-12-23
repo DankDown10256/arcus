@@ -157,13 +157,17 @@ fn given(text: Option<&CefString>) -> String {
     text.map(ToString::to_string).unwrap_or_default()
 }
 
+/// What CEF's own program made to lock its helpers in, on Windows. Null when it isn't what started Arcus, and on Linux,
+/// where Chromium does it alone.
+pub type Sandbox = *mut u8;
+
 /// Chromium starts this same program again for its helpers. An exit code means this process was one and is done.
-pub fn ran_as_helper() -> Option<i32> {
+pub fn ran_as_helper(sandbox: Sandbox) -> Option<i32> {
     // Every CEF call after this one speaks the version this binding was made for.
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let arguments = args::Args::new();
     let mut app = Process::new(None, false);
-    let code = execute_process(Some(arguments.as_main_args()), Some(&mut app), std::ptr::null_mut());
+    let code = execute_process(Some(arguments.as_main_args()), Some(&mut app), sandbox);
     (code >= 0).then_some(code)
 }
 
@@ -195,7 +199,7 @@ impl Engine {
     /// With `gnome_keyring`, the key that encrypts cookies is in GNOME Keyring, which asks for its password if it
     /// is locked. Chromium only looks for the key as it starts. `accepted_languages` is what websites are asked for,
     /// best first, with commas.
-    pub fn start(paths: &Paths, gnome_keyring: bool, accepted_languages: &str) -> Start {
+    pub fn start(paths: &Paths, gnome_keyring: bool, accepted_languages: &str, sandbox: Sandbox) -> Start {
         let profiles = paths.data.join("Chromium");
         for folder in [&profiles, &paths.cache] {
             if let Err(error) = std::fs::create_dir_all(folder) {
@@ -217,15 +221,15 @@ impl Engine {
             log_severity: LogSeverity::WARNING,
             background_color: WHITE,
             accept_language_list: CefString::from(accepted_languages),
-            // Chromium's own language. On Linux it comes from the environment instead, see `main`.
+            // Chromium's own language. On Linux it comes from the environment instead, see `start` in `lib.rs`.
             locale: CefString::from(if cfg!(target_os = "windows") { accepted_languages.split(',').next().unwrap_or_default() } else { "" }),
-            // On Windows the sandbox only works for a program started by CEF's bootstrap.exe, which Arcus isn't yet.
-            no_sandbox: cfg!(target_os = "windows").into(),
+            // Only for `cargo run` on Windows: an installed Arcus is started by CEF's program.
+            no_sandbox: (cfg!(target_os = "windows") && sandbox.is_null()).into(),
             ..Default::default()
         };
         let arguments = args::Args::new();
         let mut app = Process::new(Some(Link { events: events.clone(), ready }), gnome_keyring);
-        if initialize(Some(arguments.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 0 {
+        if initialize(Some(arguments.as_main_args()), Some(&settings), Some(&mut app), sandbox) == 0 {
             let relaunched = get_exit_code() == sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32;
             return if relaunched { Start::AlreadyRunning } else { Start::Failed };
         }

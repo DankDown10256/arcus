@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn only_what_arcus_runs_on_is_copied() {
-        for name in ["arcus.exe", "libcef.dll", "chrome_elf.dll", "resources.pak", "icudtl.dat", "v8_context_snapshot.bin", "vk_swiftshader_icd.json"] {
+        for name in ["arcus.exe", "arcus.dll", "libcef.dll", "chrome_elf.dll", "resources.pak", "icudtl.dat", "v8_context_snapshot.bin", "vk_swiftshader_icd.json"] {
             assert!(is_needed(name), "{name}");
         }
         for name in ["arcus.d", "arcus.pdb", "bootstrap.exe", "libcef.lib", ".cargo-lock", "CREDITS.html", "archive.json", "xtask.exe"] {

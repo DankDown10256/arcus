@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use crate::{Result, remove_folder, use_chromium};
+use crate::{Result, remove_folder, use_chromium, windows_program};
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 
@@ -101,14 +101,17 @@ fn cargo(root: &Path) -> Command {
 fn build(root: &Path, shaders: &Path) -> Result<PathBuf> {
     let target = root.join("target");
     let mut cargo = cargo(root);
-    cargo.args(["xwin", "build", "--release", "--package", "arcus", "--target", TARGET, "--target-dir"]).arg(&target);
+    cargo.arg("xwin").args(windows_program::BUILD).args(["--target", TARGET, "--target-dir"]).arg(&target);
+    windows_program::delay_libraries(&mut cargo);
     // With Microsoft's C runtime inside, since a new Windows doesn't come with it.
     cargo.env("RUSTFLAGS", "-C target-feature=+crt-static").env("GPUI_SHADERS_DIR", shaders);
     use_chromium(&mut cargo, TARGET)?;
     if !cargo.status()?.success() {
         return Err("the Windows build failed".into());
     }
-    Ok(target.join(TARGET).join("release"))
+    let built = target.join(TARGET).join("release");
+    windows_program::make(&built)?;
+    Ok(built)
 }
 
 /// Returns the folder of the compiled shaders, made once for each version of GPUI.

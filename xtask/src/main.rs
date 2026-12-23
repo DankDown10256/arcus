@@ -20,6 +20,7 @@ mod system;
 compile_error!("this only knows how to install on Linux and Windows");
 #[cfg(target_os = "linux")]
 mod windows_installer;
+mod windows_program;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -117,12 +118,22 @@ fn uninstall() -> Result {
 fn build(root: &Path) -> Result<PathBuf> {
     let target = root.join("target");
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    cargo.current_dir(root).args(["build", "--release", "--package", "arcus", "--target-dir"]).arg(&target);
+    cargo.current_dir(root);
+    if cfg!(windows) {
+        cargo.args(windows_program::BUILD).arg("--target-dir").arg(&target);
+        windows_program::delay_libraries(&mut cargo);
+    } else {
+        cargo.args(["build", "--release", "--package", "arcus", "--target-dir"]).arg(&target);
+    }
     use_chromium(&mut cargo, chromium::native_target())?;
     if !cargo.status()?.success() {
         return Err("the build failed".into());
     }
-    Ok(target.join("release"))
+    let built = target.join("release");
+    if cfg!(windows) {
+        windows_program::make(&built)?;
+    }
+    Ok(built)
 }
 
 /// Has the build take the Chromium that plays H.264, unless another one is asked for.

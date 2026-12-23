@@ -47,7 +47,7 @@ setup="target/Arcus-Setup.exe"
 
 # The program needs a C library at least as recent as what it was built with.
 glibc=$(objdump -T target/release/arcus | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)
-notes="**Windows** (10 or 11, 64-bit): download \`Arcus-Setup.exe\` and open it. It isn't signed, so Windows shows a warning: choose \"More info\", then \"Run anyway\". Chromium's sandbox is off on Windows for now, so only open sites you trust.
+notes="**Windows** (10 or 11, 64-bit): download \`Arcus-Setup.exe\` and open it. It isn't signed, so Windows shows a warning: choose \"More info\", then \"Run anyway\".
 
 **Linux** ($(uname -m), glibc ${glibc#GLIBC_} or later): download \`$(basename "$archive")\`, unpack it and run \`arcus/arcus\`. The README explains how to add it to your applications menu. If your system is older, build Arcus from source."
 
