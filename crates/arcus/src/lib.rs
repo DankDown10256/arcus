@@ -21,6 +21,7 @@ mod settings_button;
 mod sidebar;
 mod style;
 mod text_field;
+mod updates;
 
 #[cfg(not(target_os = "windows"))]
 use std::time::Instant;

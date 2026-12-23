@@ -45,6 +45,7 @@ use crate::{
     sidebar::moves_window,
     style::{Look, shadow},
     text_field::{Changed, TextField},
+    updates::Update,
 };
 
 /// Arc's room around the page.
@@ -219,6 +220,7 @@ pub struct Browser {
     pub toast: Option<(SharedString, Task<()>)>,
     /// The oldest first. Dropped unanswered, one is a no.
     pub questions: Vec<Question>,
+    pub update: Option<Update>,
     save_queued: bool,
     /// The mouse has the sidebar out over the page (`SidebarMode::OnHover`).
     sidebar_out: bool,
@@ -325,6 +327,7 @@ impl Browser {
             menu: None,
             toast: None,
             questions: Vec::new(),
+            update: None,
             save_queued: false,
             sidebar_out: false,
             page_fullscreen: false,
@@ -338,6 +341,7 @@ impl Browser {
         }
         browser.changed(window, cx);
         browser.focus_page(window, cx);
+        browser.check_for_updates(window, cx);
         browser
     }
 
@@ -449,6 +453,7 @@ impl Browser {
         self.save_now(cx);
         self.save_passwords(cx);
         self.questions.clear();
+        self.update = None;
         self.page_view.update(cx, |view, cx| view.show(None, window, cx));
         for (_, loaded) in self.pages.drain() {
             loaded.page.close();

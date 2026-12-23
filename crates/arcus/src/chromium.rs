@@ -296,7 +296,23 @@ impl Engine {
 
     /// Downloads a file into memory, without cookies. None if it didn't come. `done` runs on a thread of Chromium's.
     pub fn fetch(&self, url: &str, done: impl FnOnce(Option<Vec<u8>>) + Send + 'static) {
-        let mut fetch = Fetch::new(url.to_owned(), Arc::new(Fetched { bytes: Mutex::default(), done: Mutex::new(Some(Box::new(done))) }));
+        let (mut bytes, mut done) = (Vec::new(), Some(done));
+        self.fetch_parts(url, move |part| {
+            match part {
+                Part::Bytes(more) => bytes.extend(more),
+                Part::End(came) => {
+                    if let Some(done) = done.take() {
+                        done(came.then(|| std::mem::take(&mut bytes)));
+                    }
+                }
+            }
+            true
+        });
+    }
+
+    /// Same, for a file too big to be kept in memory. It stops once `take` says false.
+    pub fn fetch_parts(&self, url: &str, take: impl FnMut(Part) -> bool + Send + 'static) {
+        let mut fetch = Fetch::new(url.to_owned(), Arc::new(Fetched { take: Mutex::new(Box::new(take)), stopped: AtomicBool::new(false) }));
         post_task(ThreadId::UI, Some(&mut fetch));
     }
 
@@ -823,18 +839,32 @@ pub fn tell_store(list: String) {
     *lock(&STORE_LIST) = list;
 }
 
+/// What comes of a file that is fetched.
+pub enum Part {
+    Bytes(Vec<u8>),
+    /// Nothing comes after it. Whether the file came whole.
+    End(bool),
+}
+
 struct Fetched {
-    bytes: Mutex<Vec<u8>>,
-    #[allow(clippy::type_complexity)]
-    done: Mutex<Option<Box<dyn FnOnce(Option<Vec<u8>>) + Send>>>,
+    take: Mutex<Box<dyn FnMut(Part) -> bool + Send>>,
+    stopped: AtomicBool,
 }
 
 impl Fetched {
-    fn finish(&self, came: bool) {
-        let bytes = came.then(|| std::mem::take(&mut *lock(&self.bytes)));
-        let done = lock(&self.done).take();
-        if let Some(done) = done {
-            done(bytes);
+    fn take(&self, part: Part) -> bool {
+        lock(&self.take)(part)
+    }
+}
+
+wrap_task! {
+    struct StopFetch {
+        request: Urlrequest,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            self.request.cancel();
         }
     }
 }
@@ -850,10 +880,12 @@ wrap_task! {
             let mut client = FetchClient::new(self.fetched.clone());
             let started = request_create().and_then(|mut request| {
                 request.set_url(Some(&CefString::from(self.url.as_str())));
+                // An answer from before would hide a new release, and a big file would push out the websites' own.
+                request.set_flags(sys::cef_urlrequest_flags_t::UR_FLAG_DISABLE_CACHE.0 as i32);
                 urlrequest_create(Some(&mut request), Some(&mut client), None)
             });
             if started.is_none() {
-                self.fetched.finish(false);
+                self.fetched.take(Part::End(false));
             }
         }
     }
@@ -865,16 +897,24 @@ wrap_urlrequest_client! {
     }
 
     impl UrlrequestClient {
-        fn on_download_data(&self, _request: Option<&mut Urlrequest>, data: *const u8, data_length: usize) {
-            if !data.is_null() {
-                // SAFETY: CEF's own buffer and its size, read before returning.
-                lock(&self.fetched.bytes).extend_from_slice(unsafe { std::slice::from_raw_parts(data, data_length) });
+        fn on_download_data(&self, request: Option<&mut Urlrequest>, data: *const u8, data_length: usize) {
+            if data.is_null() || self.fetched.stopped.load(Ordering::Relaxed) {
+                return;
+            }
+            // SAFETY: CEF's own buffer and its size, read before returning.
+            let bytes = unsafe { std::slice::from_raw_parts(data, data_length) }.to_vec();
+            if !self.fetched.take(Part::Bytes(bytes)) {
+                self.fetched.stopped.store(true, Ordering::Relaxed);
+                // Not from in here: the request is still busy with this very part.
+                if let Some(request) = request {
+                    post_task(ThreadId::UI, Some(&mut StopFetch::new(request.clone())));
+                }
             }
         }
 
         fn on_request_complete(&self, request: Option<&mut Urlrequest>) {
             let came = request.is_some_and(|request| request.request_status() == UrlrequestStatus::SUCCESS && request.response().is_some_and(|response| response.status() == 200));
-            self.fetched.finish(came);
+            self.fetched.take(Part::End(came));
         }
     }
 }

@@ -400,6 +400,20 @@ fn french(text: &str) -> Option<&'static str> {
         }
         "Chrome Web Store" => "Chrome Web Store",
 
+        // Updates
+        "New update available" => "Nouvelle mise à jour disponible",
+        "Arcus {} is out. You have {what}." => "Arcus {} est sorti. Vous avez la version {what}.",
+        "Dismiss" => "Ignorer",
+        "Downloading the update" => "Téléchargement de la mise à jour",
+        "Getting the update ready" => "Préparation de la mise à jour",
+        "The update is ready" => "La mise à jour est prête",
+        "Arcus restarts and your tabs come back." => "Arcus redémarre et vos onglets reviennent.",
+        "The update didn't work" => "La mise à jour a échoué",
+        "It couldn't be downloaded. Check your connection." => "Impossible de la télécharger. Vérifiez votre connexion.",
+        "The downloaded file is damaged." => "Le fichier téléchargé est endommagé.",
+        "It couldn't be installed. Is the disk full?" => "Impossible de l'installer. Le disque est-il plein ?",
+        "This version needs a more recent system." => "Cette version demande un système plus récent.",
+
         // Passwords
         "Passwords" => "Mots de passe",
         "Save the password of {} on {what}?" => "Enregistrer le mot de passe de {} sur {what} ?",

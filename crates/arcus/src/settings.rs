@@ -36,7 +36,7 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 
-static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg, include_bytes!("../../../data/arcus.svg").to_vec())));
+pub static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg, include_bytes!("../../../data/arcus.svg").to_vec())));
 
 /// Looked for once, when the settings are first shown.
 static OTHER_BROWSERS: LazyLock<Vec<Source>> = LazyLock::new(bookmarks::sources);

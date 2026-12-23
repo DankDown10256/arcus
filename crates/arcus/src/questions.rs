@@ -24,7 +24,7 @@ use crate::{
     text_field::TextField,
 };
 
-const APPEAR_TIME: Duration = Duration::from_millis(180);
+pub const APPEAR_TIME: Duration = Duration::from_millis(180);
 /// A page can ask for many things at once. The others wait for their turn.
 const MOST_REQUESTS: usize = 3;
 
@@ -201,7 +201,7 @@ impl Browser {
 
     // Drawing
 
-    /// What the page in front asks, over it.
+    /// What the page in front asks, over it, and the update there is.
     pub fn render_page_questions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let page = self.selected_page().map(|page| page.id());
         let centered = self.front_question().filter(|question| question.page.is_some()).map(|question| self.render_centered(question, cx));
@@ -212,6 +212,7 @@ impl Browser {
             .take(MOST_REQUESTS)
             .map(|question| self.render_request(question, cx))
             .collect();
+        let requests: Vec<_> = requests.into_iter().chain(self.render_update(cx)).collect();
         let corner = (!requests.is_empty()).then(|| {
             div().absolute().bottom(px(16.)).right(px(16.)).max_w_full().flex().flex_col().gap(px(10.)).children(requests).into_any_element()
         });
@@ -224,7 +225,7 @@ impl Browser {
         Some(deferred(self.render_centered(question, cx)).with_priority(1))
     }
 
-    fn card(&self, id: impl Into<gpui::ElementId>, width: f32) -> Stateful<Div> {
+    pub fn card(&self, id: impl Into<gpui::ElementId>, width: f32) -> Stateful<Div> {
         let look = self.look;
         div()
             .id(id)
@@ -259,23 +260,20 @@ impl Browser {
     }
 
     fn question_button(&self, question: &Question, yes: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let (look, id) = (self.look, question.id);
+        let id = question.id;
         let label = if yes { question.yes.clone() } else { question.no.clone()? };
-        let button = div()
-            .id((if yes { "yes" } else { "no" }, id))
-            .px(px(14.))
-            .py(px(7.))
-            .flex()
-            .justify_center()
-            .rounded(px(8.))
-            .font_weight(FontWeight::MEDIUM)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.answer_question(id, yes, window, cx)))
-            .child(label);
-        Some(match (yes, question.destroys) {
+        let button = self.card_button((if yes { "yes" } else { "no" }, id), label, yes, question.destroys);
+        Some(button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.answer_question(id, yes, window, cx))))
+    }
+
+    pub fn card_button(&self, id: impl Into<gpui::ElementId>, label: SharedString, yes: bool, destroys: bool) -> Stateful<Div> {
+        let look = self.look;
+        let button = div().id(id).px(px(14.)).py(px(7.)).flex().justify_center().rounded(px(8.)).font_weight(FontWeight::MEDIUM).child(label);
+        match (yes, destroys) {
             (true, true) => button.bg(look.danger()).text_color(gpui::white()).hover(move |style| style.bg(look.danger().opacity(0.85))),
             (true, false) => button.bg(look.ink(0.86)).text_color(look.paper()).hover(move |style| style.bg(look.ink(0.72))),
             (false, _) => button.bg(look.pill()).hover(move |style| style.bg(look.pill_hover())),
-        })
+        }
     }
 
     fn render_centered(&self, question: &Question, cx: &mut Context<Self>) -> AnyElement {

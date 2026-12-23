@@ -27,6 +27,7 @@ It is a young browser, and it has been used more on Linux than on Windows. If so
 - GNOME Keyring support on Linux, to keep the key that encrypts your cookies
 - Settings in a tab of their own: light or dark, search engine, language, and each space's name, emoji and colors.
   Type `arcus::settings` in the command bar
+- Updates from a card in the corner, when there is a new release
 - English and French
 
 ## Install
@@ -49,7 +50,16 @@ cp ~/.local/lib/arcus/arcus.svg ~/.local/share/icons/hicolor/scalable/apps/
 sed "s|^Exec=arcus|Exec=$HOME/.local/lib/arcus/arcus|" ~/.local/lib/arcus/arcus.desktop > ~/.local/share/applications/arcus.desktop
 ```
 
-Quit Arcus and run the same commands to update. Your tabs and settings are elsewhere, so they stay.
+### Updates
+
+Each time it starts, Arcus asks GitHub for the last release. If there is a newer one, a card offers it: "Update"
+downloads it, checks it, and replaces the old version when Arcus restarts. Your tabs and settings are elsewhere, so
+they stay. An Arcus that can't replace itself, such as one in a folder you can't write to, opens the releases page.
+
+To update by hand, quit Arcus and install the new version over the old one, the same way as the first time.
+
+To try the card, have Arcus take itself for an older version: `ARCUS_VERSION=1.0.0 arcus`. "Update" then really
+installs the last release.
 
 ### From source
 

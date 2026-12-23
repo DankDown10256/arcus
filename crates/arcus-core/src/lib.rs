@@ -25,6 +25,7 @@ pub mod suggestions;
 pub mod theme;
 pub mod time;
 pub mod typed_url;
+pub mod updates;
 pub mod zoom;
 
 pub use id::Id;

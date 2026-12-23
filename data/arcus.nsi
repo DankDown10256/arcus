@@ -1,8 +1,12 @@
 ; Arcus-Setup.exe, which `cargo xtask windows installer` makes. Installs Arcus for this user, without administrator
 ; rights. Takes /DVERSION, /DBUILD (the release folder), /DICON and /DOUTPUT.
+;
+; Arcus runs it with /UPDATE to update itself: it then waits for Arcus to close, asks nothing, and starts it again.
 Unicode true
 SetCompressor /SOLID lzma
 !include MUI2.nsh
+!include FileFunc.nsh
+Var Updating
 
 Name "Arcus"
 OutFile "${OUTPUT}"
@@ -15,8 +19,10 @@ RequestExecutionLevel user
 !define MUI_UNICON "${ICON}"
 !define MUI_WELCOMEPAGE_TEXT "$(WELCOME)"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\arcus.exe"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWhenUpdating
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWhenUpdating
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -39,8 +45,52 @@ LangString RUNNING ${LANG_FRENCH} "Arcus est ouvert. Quittez-le, puis réessayez
   FileClose $0
 !macroend
 
+; Everything a version of Arcus is made of, the older ones included.
+!macro RemoveProgram
+  Delete "$INSTDIR\arcus.exe"
+  Delete "$INSTDIR\*.dll"
+  Delete "$INSTDIR\*.pak"
+  Delete "$INSTDIR\icudtl.dat"
+  Delete "$INSTDIR\v8_context_snapshot.bin"
+  Delete "$INSTDIR\vk_swiftshader_icd.json"
+  Delete "$INSTDIR\CREDITS.html"
+  RMDir /r "$INSTDIR\locales"
+!macroend
+
+Function SkipWhenUpdating
+  StrCmp $Updating 1 0 +2
+  Abort
+FunctionEnd
+
 Function .onInit
+  StrCpy $Updating 0
+  ${GetParameters} $1
+  ClearErrors
+  ${GetOptions} $1 "/UPDATE" $2
+  IfErrors ready
+  StrCpy $Updating 1
+  SetAutoClose true
+  ; Arcus is closing. After a minute, the check below says that it is still there.
+  StrCpy $1 0
+wait:
+  IfFileExists "$INSTDIR\arcus.exe" 0 ready
+  ClearErrors
+  FileOpen $0 "$INSTDIR\arcus.exe" a
+  IfErrors busy
+  FileClose $0
+  Goto ready
+busy:
+  IntOp $1 $1 + 1
+  IntCmp $1 120 ready 0 ready
+  Sleep 500
+  Goto wait
+ready:
   !insertmacro CheckNotRunning
+FunctionEnd
+
+Function .onInstSuccess
+  StrCmp $Updating 1 0 +2
+  Exec '"$INSTDIR\arcus.exe"'
 FunctionEnd
 
 Function un.onInit
@@ -49,6 +99,8 @@ FunctionEnd
 
 Section
   SetOutPath "$INSTDIR"
+  ; So that nothing stays of what this version no longer has.
+  !insertmacro RemoveProgram
   File "${BUILD}\arcus.exe"
   ; Arcus itself is arcus.dll, which arcus.exe starts.
   File "${BUILD}\*.dll"
@@ -73,14 +125,7 @@ SectionEnd
 ; The tabs and settings in %APPDATA%\arcus stay, as with `cargo xtask uninstall`.
 Section "Uninstall"
   Delete "$SMPROGRAMS\Arcus.lnk"
-  Delete "$INSTDIR\arcus.exe"
-  Delete "$INSTDIR\*.dll"
-  Delete "$INSTDIR\*.pak"
-  Delete "$INSTDIR\icudtl.dat"
-  Delete "$INSTDIR\v8_context_snapshot.bin"
-  Delete "$INSTDIR\vk_swiftshader_icd.json"
-  Delete "$INSTDIR\CREDITS.html"
-  RMDir /r "$INSTDIR\locales"
+  !insertmacro RemoveProgram
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL}"
