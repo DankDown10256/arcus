@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
     time::{Duration, Instant},
@@ -66,6 +66,8 @@ pub enum PageEvent {
     Menu(PageMenu),
     Cursor(CursorStyle),
     Fullscreen(bool),
+    /// It started playing sound, or has been silent for two seconds. A muted page still counts as playing.
+    Sound(bool),
     /// How many matches the find bar's text has.
     Matches(u32),
     Closed,
@@ -768,6 +770,44 @@ wrap_client! {
 
         fn find_handler(&self) -> Option<FindHandler> {
             Some(PageFind::new(self.page.clone()))
+        }
+
+        fn audio_handler(&self) -> Option<AudioHandler> {
+            Some(PageSound::new(Arc::new(Sound { page: self.page.clone(), playing: AtomicBool::new(false) })))
+        }
+    }
+}
+
+/// Lives as long as the page plays: its end is the only word of silence we get.
+struct Sound {
+    page: Arc<Shared>,
+    playing: AtomicBool,
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        if self.playing.load(Ordering::Relaxed) {
+            self.page.send(PageEvent::Sound(false));
+        }
+    }
+}
+
+// CEF tells when a page starts playing, but when it stops only to those who capture the sound, and that silences the
+// page. So this accepts the capture with a sample rate of zero. CEF then captures nothing and leaves the sound alone,
+// but still holds this handler until the page has been silent for two seconds. It also writes "Invalid audio
+// parameters" in the log each time, which is expected.
+wrap_audio_handler! {
+    struct PageSound {
+        sound: Arc<Sound>,
+    }
+
+    impl AudioHandler {
+        fn audio_parameters(&self, _browser: Option<&mut Browser>, params: Option<&mut AudioParameters>) -> i32 {
+            let Some(params) = params else { return 0 };
+            params.sample_rate = 0;
+            self.sound.playing.store(true, Ordering::Relaxed);
+            self.sound.page.send(PageEvent::Sound(true));
+            1
         }
     }
 }

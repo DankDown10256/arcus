@@ -18,6 +18,7 @@ It is an early version. Expect bugs, and don't make it your main browser yet.
 - A command bar for addresses, searches, open tabs, history and commands. It completes the addresses you use and finds
   your past searches, from the history on your computer only
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
+- An icon on the tabs that play sound, to mute them in one click. Clear leaves them open
 - Find in page, zoom, site permissions, developer tools
 - A list of your downloads, to follow, pause, cancel or open them
 - Your history by day, with a search
@@ -163,7 +164,6 @@ The rest are in `arcus::settings/shortcuts`.
 
 - Chrome extensions, ad blocking, and Widevine, so no Netflix or Spotify
 - Split view, importing from other browsers, sync, changing the shortcuts
-- Knowing which tabs play sound: Clear can close the one with your music
 - Copying images out of a page. Text works
 - HTTP sign-in dialogs and `prompt()`
 - The browser's own "Sign in with Google" dialog (FedCM). It is off, and sites use their popup

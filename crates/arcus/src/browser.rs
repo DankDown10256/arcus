@@ -131,6 +131,8 @@ pub struct LoadedPage {
     profile: Option<Id>,
     title: String,
     loading: bool,
+    /// Also when it is muted.
+    playing: bool,
     progress: f64,
     pub back: bool,
     pub forward: bool,
@@ -507,6 +509,16 @@ impl Browser {
         self.pages.get(&id).is_some_and(|loaded| loaded.loading)
     }
 
+    pub fn is_playing(&self, id: Id) -> bool {
+        self.pages.get(&id).is_some_and(|loaded| loaded.playing)
+    }
+
+    /// The tabs one can hear, which nothing should close by itself.
+    fn heard_tabs(&self) -> HashSet<Id> {
+        let muted = |id: Id| self.store.item(id).and_then(SidebarItem::tab).is_some_and(|tab| tab.muted);
+        self.pages.iter().filter(|&(&id, loaded)| loaded.playing && !muted(id)).map(|(&id, _)| id).collect()
+    }
+
     /// The tab's page, made and loading if it had none. A tab moved to a space on another profile gets a new
     /// page: a page can't change profile. None for the settings, which Arcus draws.
     fn ensure_page(&mut self, id: Id) -> Option<Page> {
@@ -529,7 +541,7 @@ impl Browser {
         // `PageView::show` is what brings a page out.
         page.set_hidden(true);
         page.set_dark(self.settings.website_appearance.forces_dark());
-        self.pages.insert(id, LoadedPage { page, profile, title: String::new(), loading: false, progress: 0., back: false, forward: false });
+        self.pages.insert(id, LoadedPage { page, profile, title: String::new(), loading: false, playing: false, progress: 0., back: false, forward: false });
     }
 
     fn drop_page(&mut self, id: Id) {
@@ -662,6 +674,10 @@ impl Browser {
                     self.set_page_fullscreen(fullscreen, window, cx);
                 }
             }
+            PageEvent::Sound(playing) => {
+                loaded.playing = playing;
+                cx.notify();
+            }
             PageEvent::Matches(count) => {
                 if is_selected && self.find_open {
                     self.matches = Some(count);
@@ -786,7 +802,7 @@ impl Browser {
     }
 
     fn auto_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let gone = self.store.auto_archive(&HashSet::new(), Timestamp::now());
+        let gone = self.store.auto_archive(&self.heard_tabs(), Timestamp::now());
         if !gone.is_empty() {
             self.drop_pages(&gone);
             self.changed(window, cx);
@@ -904,7 +920,7 @@ impl Browser {
             }
             Action::DeleteSpace => self.ask_delete_space(self.store.focused_space().id, window, cx),
             Action::ClearToday => {
-                let gone = self.store.clear_today(&HashSet::new(), now);
+                let gone = self.store.clear_today(&self.heard_tabs(), now);
                 self.drop_pages(&gone);
                 self.changed(window, cx);
             }

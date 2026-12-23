@@ -195,7 +195,9 @@ impl Browser {
                     .rounded(px(12.))
                     .map(|tile| if self.store.selected() == Some(item.id) { tile.bg(look.selected()) } else { tile.bg(look.pill()).hover(move |style| style.bg(look.pill_hover())) })
                     .when(self.is_asleep(item.id), |tile| tile.opacity(0.6))
-                    .child(self.tab_icon(item, 20.));
+                    .relative()
+                    .child(self.tab_icon(item, 20.))
+                    .children(self.sound_button(item, cx).map(|button| button.absolute().top(px(1.)).right(px(1.)).size(px(18.))));
                 self.interactive(tile, item, cx)
             })
             .collect();
@@ -298,7 +300,7 @@ impl Browser {
             .map(|row| if self.store.selected() == Some(id) { row.bg(look.selected()) } else { row.hover(move |style| style.bg(look.hover())) })
             .child(div().flex_none().when(!item.is_folder() && self.is_asleep(id), |picture| picture.opacity(0.6)).child(picture))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(item.display_title())))
-            .when(item.tab().is_some_and(|tab| tab.muted), |row| row.child(icon("muted").text_color(look.ink(0.5))))
+            .children(self.sound_button(item, cx))
             .children(close);
         Some(self.interactive(row, item, cx).into_any_element())
     }
@@ -316,6 +318,19 @@ impl Browser {
                 cx.new(|_| Tag { text, look })
             });
         takes_drops(element, id, look, cx)
+    }
+
+    /// On a tab that plays sound or is muted. A click mutes it or gives the sound back, without opening it.
+    fn sound_button(&self, item: &SidebarItem, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let (id, muted) = (item.id, item.tab()?.muted);
+        if !muted && !self.is_playing(id) {
+            return None;
+        }
+        let (name, tooltip) = if muted { ("muted", "Unmute Tab") } else { ("sound", "Mute Tab") };
+        let button = self.icon_button(SharedString::from(format!("sound-{id}")), name, tooltip, cx, move |this, window, cx| {
+            this.run_on_tab(Action::MuteTab, id, window, cx);
+        });
+        Some(button.size(px(22.)))
     }
 
     fn tab_icon(&self, item: &SidebarItem, size: f32) -> AnyElement {
