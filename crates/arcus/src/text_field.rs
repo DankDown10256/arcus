@@ -63,7 +63,11 @@ pub struct TextField {
     selecting: bool,
     /// The last change added text at the end, so an end can be proposed for it.
     adding: bool,
+    /// A password: shown as dots, and it can't be copied.
+    pub secret: bool,
 }
+
+const DOT: &str = "•";
 
 impl EventEmitter<Changed> for TextField {}
 
@@ -87,11 +91,26 @@ impl TextField {
             scrolled: px(0.),
             selecting: false,
             adding: false,
+            secret: false,
         }
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The text as drawn.
+    fn shown(&self) -> String {
+        if self.secret { DOT.repeat(self.text.chars().count()) } else { self.text.clone() }
+    }
+
+    /// Where an offset in the text is in what is drawn.
+    fn to_shown(&self, offset: usize) -> usize {
+        if self.secret { self.text[..offset].chars().count() * DOT.len() } else { offset }
+    }
+
+    fn from_shown(&self, at: usize) -> usize {
+        if self.secret { self.text.char_indices().nth(at / DOT.len()).map_or(self.text.len(), |(offset, _)| offset) } else { at.min(self.text.len()) }
     }
 
     /// Puts a text in, all selected. It doesn't count as a change: whoever sets it knows.
@@ -191,7 +210,7 @@ impl TextField {
     }
 
     fn copy_selection(&self, cx: &mut Context<Self>) {
-        if !self.selection.is_empty() {
+        if !self.selection.is_empty() && !self.secret {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selection.clone()].to_owned()));
         }
     }
@@ -235,7 +254,7 @@ impl TextField {
     fn index_at(&self, position: Point<Pixels>) -> usize {
         match (&self.bounds, &self.line) {
             // The line is the placeholder's while there is no text.
-            (Some(bounds), Some(line)) if !self.text.is_empty() => line.closest_index_for_x(position.x - bounds.left() + self.scrolled).min(self.text.len()),
+            (Some(bounds), Some(line)) if !self.text.is_empty() => self.from_shown(line.closest_index_for_x(position.x - bounds.left() + self.scrolled)),
             _ => 0,
         }
     }
@@ -327,7 +346,8 @@ impl EntityInputHandler for TextField {
         let range = self.range_from_utf16(&range);
         let line = self.line.as_ref()?;
         let left = bounds.left() - self.scrolled;
-        Some(Bounds::from_corners(point(left + line.x_for_index(range.start), bounds.top()), point(left + line.x_for_index(range.end), bounds.bottom())))
+        let (start, end) = (self.to_shown(range.start), self.to_shown(range.end));
+        Some(Bounds::from_corners(point(left + line.x_for_index(start), bounds.top()), point(left + line.x_for_index(end), bounds.bottom())))
     }
 
     fn character_index_for_point(&mut self, point: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -365,7 +385,7 @@ impl Render for TextField {
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &Cut, window, cx| {
                 this.copy_selection(cx);
-                if !this.selection.is_empty() {
+                if !this.selection.is_empty() && !this.secret {
                     this.replace_text_in_range(None, "", window, cx);
                 }
             }))
@@ -418,10 +438,11 @@ impl Element for Line {
         let (text, color) = if field.text.is_empty() {
             (field.placeholder.clone(), style.color.opacity(0.45))
         } else {
-            (SharedString::from(field.text.clone()), style.color)
+            (SharedString::from(field.shown()), style.color)
         };
         let run = TextRun { len: text.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
-        let runs: Vec<TextRun> = match field.marked.clone().filter(|_| !field.text.is_empty()) {
+        let marked = field.marked.as_ref().filter(|_| !field.text.is_empty());
+        let runs: Vec<TextRun> = match marked.map(|marked| field.to_shown(marked.start)..field.to_shown(marked.end)) {
             Some(marked) => {
                 let underline = Some(UnderlineStyle { color: Some(color), thickness: px(1.), wavy: false });
                 [
@@ -438,14 +459,14 @@ impl Element for Line {
         let line = window.text_system().shape_line(text, style.font_size.to_pixels(window.rem_size()), &runs, None);
 
         // Only as far as it takes to see the caret.
-        let caret_at = if field.text.is_empty() { px(0.) } else { line.x_for_index(field.caret()) };
+        let caret_at = if field.text.is_empty() { px(0.) } else { line.x_for_index(field.to_shown(field.caret())) };
         let room = bounds.size.width - px(2.);
         let scrolled = field.scrolled.min(caret_at).max(caret_at - room).max(px(0.));
 
         let left = bounds.left() - scrolled;
         let selection = (!field.selection.is_empty()).then(|| {
-            let from = point(left + line.x_for_index(field.selection.start), bounds.top());
-            let to = point(left + line.x_for_index(field.selection.end), bounds.bottom());
+            let from = point(left + line.x_for_index(field.to_shown(field.selection.start)), bounds.top());
+            let to = point(left + line.x_for_index(field.to_shown(field.selection.end)), bounds.bottom());
             fill(Bounds::from_corners(from, to), style.color.opacity(0.18))
         });
         let caret = field.selection.is_empty().then(|| fill(Bounds::new(point(left + caret_at, bounds.top()), size(px(1.5), bounds.size.height)), style.color));

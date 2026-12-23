@@ -12,6 +12,7 @@ mod history;
 mod keys;
 mod menu;
 mod page_view;
+mod questions;
 mod settings;
 mod sidebar;
 mod style;

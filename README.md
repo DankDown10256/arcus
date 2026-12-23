@@ -165,7 +165,6 @@ The rest are in `arcus::settings/shortcuts`.
 
 - Chrome extensions, ad blocking, and Widevine, so no Netflix or Spotify
 - Split view, importing from other browsers, sync, changing the shortcuts
-- HTTP sign-in dialogs and `prompt()`
 - The browser's own "Sign in with Google" dialog (FedCM). It is off, and sites use their popup
 - On Windows: Chromium's sandbox, an icon, and being offered as the default browser
 

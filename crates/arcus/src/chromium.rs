@@ -62,6 +62,8 @@ pub enum PageEvent {
     /// A link for another program, such as mailto:.
     External(String),
     Ask(Ask),
+    /// The page no longer waits for an answer to these.
+    AskOver(AskKind),
     PickFiles(FilePick),
     Menu(PageMenu),
     /// What `Page::copy_image` asked for. None when Chromium couldn't read it.
@@ -83,12 +85,33 @@ pub enum DownloadEvent {
 
 /// A question from a page. Dropped unanswered, it is a no.
 pub struct Ask {
+    pub kind: AskKind,
+    /// The host that asks.
+    pub site: Option<String>,
     pub title: String,
     pub detail: String,
     pub yes: &'static str,
     /// None leaves one button, for an alert.
     pub no: Option<&'static str>,
-    pub answer: Box<dyn FnOnce(bool) + Send>,
+    pub fields: Vec<AskField>,
+    /// Given what was typed in each field, or None for a no.
+    pub answer: Box<dyn FnOnce(Option<Vec<String>>) + Send>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskKind {
+    /// From a script: `alert`, `confirm`, `prompt`, or on the way out of the page.
+    Dialog,
+    /// With Chromium's number for it, which the camera and the microphone don't have.
+    Permission(Option<u64>),
+    Other,
+}
+
+pub struct AskField {
+    pub label: &'static str,
+    pub text: String,
+    /// Shown as dots.
+    pub secret: bool,
 }
 
 pub struct FilePick {
@@ -1138,6 +1161,31 @@ wrap_request_handler! {
             1
         }
 
+        fn auth_credentials(&self, _browser: Option<&mut Browser>, origin_url: Option<&CefString>, is_proxy: i32, host: Option<&CefString>, port: i32, _realm: Option<&CefString>, _scheme: Option<&CefString>, callback: Option<&mut AuthCallback>) -> i32 {
+            let Some(callback) = callback.cloned() else { return 0 };
+            let host = given(host);
+            let is_usual = matches!(port, 80 | 443);
+            let place = if is_usual { host.clone() } else { format!("{host}:{port}") };
+            let is_open = is_proxy == 0 && given(origin_url).starts_with("http://") && !matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+            self.page.send(PageEvent::Ask(Ask {
+                kind: AskKind::Other,
+                site: Some(host),
+                title: t_with(if is_proxy != 0 { "Sign in to the proxy {}" } else { "Sign in to {}" }, &place),
+                detail: if is_open { t("The connection isn't encrypted. Others on the network could read your password.").to_owned() } else { String::new() },
+                yes: t("Sign In"),
+                no: Some(t("Cancel")),
+                fields: vec![
+                    AskField { label: t("Username"), text: String::new(), secret: false },
+                    AskField { label: t("Password"), text: String::new(), secret: true },
+                ],
+                answer: Box::new(move |reply| match reply.as_deref() {
+                    Some([name, password]) => callback.cont(Some(&CefString::from(name.as_str())), Some(&CefString::from(password.as_str()))),
+                    _ => callback.cancel(),
+                }),
+            }));
+            1
+        }
+
         fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, _status: TerminationStatus, _error_code: i32, _error_string: Option<&CefString>) {
             self.page.send(PageEvent::Crashed);
         }
@@ -1223,28 +1271,40 @@ wrap_permission_handler! {
                 _ => "record your screen",
             };
             let answer = move |allowed: bool| if allowed { callback.cont(requested_permissions) } else { callback.cancel() };
-            self.page.send(PageEvent::Ask(permission(requesting_origin, what, Box::new(answer))));
+            self.page.send(PageEvent::Ask(permission(None, requesting_origin, what, answer)));
             1
         }
 
-        fn on_show_permission_prompt(&self, _browser: Option<&mut Browser>, _prompt_id: u64, requesting_origin: Option<&CefString>, requested_permissions: u32, callback: Option<&mut PermissionPromptCallback>) -> i32 {
+        fn on_dismiss_permission_prompt(&self, _browser: Option<&mut Browser>, prompt_id: u64, _result: PermissionRequestResult) {
+            self.page.send(PageEvent::AskOver(AskKind::Permission(Some(prompt_id))));
+        }
+
+        fn on_show_permission_prompt(&self, _browser: Option<&mut Browser>, prompt_id: u64, requesting_origin: Option<&CefString>, requested_permissions: u32, callback: Option<&mut PermissionPromptCallback>) -> i32 {
             let Some(callback) = callback.cloned() else { return 0 };
             let Some(what) = permission_name(requested_permissions) else {
                 callback.cont(PermissionRequestResult::DENY);
                 return 1;
             };
             let answer = move |allowed: bool| callback.cont(if allowed { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY });
-            self.page.send(PageEvent::Ask(permission(requesting_origin, what, Box::new(answer))));
+            self.page.send(PageEvent::Ask(permission(Some(prompt_id), requesting_origin, what, answer)));
             1
         }
     }
 }
 
-fn permission(origin: Option<&CefString>, what: &'static str, answer: Box<dyn FnOnce(bool) + Send>) -> Ask {
+fn permission(number: Option<u64>, origin: Option<&CefString>, what: &'static str, answer: impl FnOnce(bool) + Send + 'static) -> Ask {
     let origin = given(origin);
     let site = typed_url::host(&origin).unwrap_or(origin);
-    let title = t("{} wants to {what}").replace("{what}", t(what)).replacen("{}", &site, 1);
-    Ask { title, detail: String::new(), yes: t("Allow"), no: Some(t("Block")), answer }
+    Ask {
+        kind: AskKind::Permission(number),
+        title: t("{} wants to {what}").replace("{what}", t(what)).replacen("{}", &site, 1),
+        site: Some(site),
+        detail: String::new(),
+        yes: t("Allow"),
+        no: Some(t("Don't Allow")),
+        fields: Vec::new(),
+        answer: Box::new(move |reply| answer(reply.is_some())),
+    }
 }
 
 /// None for a kind Arcus has no words for: it is refused. The numbers are `cef_permission_request_types_t`.
@@ -1272,31 +1332,42 @@ wrap_jsdialog_handler! {
     }
 
     impl JsdialogHandler {
-        fn on_jsdialog(&self, _browser: Option<&mut Browser>, _origin_url: Option<&CefString>, dialog_type: JsdialogType, message_text: Option<&CefString>, _default_prompt_text: Option<&CefString>, callback: Option<&mut JsdialogCallback>, _suppress_message: Option<&mut i32>) -> i32 {
+        fn on_jsdialog(&self, _browser: Option<&mut Browser>, origin_url: Option<&CefString>, dialog_type: JsdialogType, message_text: Option<&CefString>, default_prompt_text: Option<&CefString>, callback: Option<&mut JsdialogCallback>, _suppress_message: Option<&mut i32>) -> i32 {
             let Some(callback) = callback.cloned() else { return 0 };
-            // There is no field to type an answer in yet, so prompt() is answered as cancelled.
-            if dialog_type == JsdialogType::PROMPT {
-                callback.cont(0, None);
-                return 1;
-            }
+            // A frame may be from another site than its page, and it is the one that speaks.
+            let site = typed_url::host(&given(origin_url)).unwrap_or_else(|| self.page.origin());
+            let is_prompt = dialog_type == JsdialogType::PROMPT;
             self.page.send(PageEvent::Ask(Ask {
-                title: t_with("{} says", &self.page.origin()),
+                kind: AskKind::Dialog,
+                title: t_with("{} says", &site),
+                site: Some(site),
                 detail: given(message_text),
                 yes: t("OK"),
-                no: (dialog_type == JsdialogType::CONFIRM).then_some(t("Cancel")),
-                answer: Box::new(move |yes| callback.cont(yes.into(), None)),
+                no: (is_prompt || dialog_type == JsdialogType::CONFIRM).then_some(t("Cancel")),
+                fields: if is_prompt { vec![AskField { label: "", text: given(default_prompt_text), secret: false }] } else { Vec::new() },
+                answer: Box::new(move |reply| {
+                    let text = reply.as_ref().and_then(|texts| texts.first()).map(|text| CefString::from(text.as_str()));
+                    callback.cont(reply.is_some().into(), text.as_ref());
+                }),
             }));
             1
+        }
+
+        fn on_reset_dialog_state(&self, _browser: Option<&mut Browser>) {
+            self.page.send(PageEvent::AskOver(AskKind::Dialog));
         }
 
         fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _message_text: Option<&CefString>, _is_reload: i32, callback: Option<&mut JsdialogCallback>) -> i32 {
             let Some(callback) = callback.cloned() else { return 0 };
             self.page.send(PageEvent::Ask(Ask {
+                kind: AskKind::Dialog,
+                site: Some(self.page.origin()),
                 title: t("Leave this page?").to_owned(),
                 detail: t("What you changed on it may not be saved.").to_owned(),
                 yes: t("Leave"),
                 no: Some(t("Stay")),
-                answer: Box::new(move |yes| callback.cont(yes.into(), None)),
+                fields: Vec::new(),
+                answer: Box::new(move |reply| callback.cont(reply.is_some().into(), None)),
             }));
             1
         }

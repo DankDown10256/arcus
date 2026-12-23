@@ -289,7 +289,7 @@ fn french(text: &str) -> Option<&'static str> {
         "Use Keyring" => "Utiliser",
         "{} wants to {what}" => "{} veut {what}",
         "Allow" => "Autoriser",
-        "Block" => "Bloquer",
+        "Don't Allow" => "Ne pas autoriser",
         "use your camera and microphone" => "utiliser votre caméra et votre micro",
         "use your camera" => "utiliser votre caméra",
         "use your microphone" => "utiliser votre micro",
@@ -302,6 +302,14 @@ fn french(text: &str) -> Option<&'static str> {
         "reach devices on your network" => "accéder aux appareils de votre réseau",
         "reach other apps on this computer" => "accéder à d'autres applications de cet ordinateur",
         "{} says" => "Message de {}",
+        "Sign in to {}" => "Se connecter à {}",
+        "Sign in to the proxy {}" => "Se connecter au proxy {}",
+        "The connection isn't encrypted. Others on the network could read your password." => {
+            "La connexion n'est pas chiffrée. D'autres personnes sur le réseau pourraient lire votre mot de passe."
+        }
+        "Username" => "Identifiant",
+        "Password" => "Mot de passe",
+        "Sign In" => "Se connecter",
         "OK" => "OK",
         "Leave this page?" => "Quitter cette page ?",
         "What you changed on it may not be saved." => "Vos modifications risquent d'être perdues.",
@@ -394,7 +402,7 @@ mod tests {
 
     #[test]
     fn gaps_survive_the_translation() {
-        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Colors of {}", "{} pages, kept on this computer."] {
+        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Sign in to {}", "Sign in to the proxy {}", "Colors of {}", "{} pages, kept on this computer."] {
             let french = french(text).unwrap();
             assert_eq!(french.matches("{}").count(), 1, "{text}");
             assert_eq!(french.contains("{what}"), text.contains("{what}"), "{text}");

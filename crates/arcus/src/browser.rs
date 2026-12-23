@@ -1,7 +1,7 @@
 //! The window and everything it does. The store decides, Chromium shows pages, and this ties them together.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     time::Duration,
@@ -26,7 +26,7 @@ use arcus_core::{
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
     Animation, AnimationExt, ClipboardItem, Context, CursorStyle, Decorations, DispatchPhase, DragMoveEvent, Empty, Entity, FocusHandle, HitboxBehavior, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, PromptLevel, ResizeEdge, SharedString, Size, Subscription, Task, Window,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, ResizeEdge, SharedString, Size, Subscription, Task, Window,
     WindowAppearance, WindowBounds, canvas, div, ease_out_quint, prelude::*, px,
 };
 
@@ -38,6 +38,7 @@ use crate::{
     favicons::Favicons,
     menu::Menu,
     page_view::PageView,
+    questions::Question,
     sidebar::moves_window,
     style::{Look, shadow},
     text_field::{Changed, TextField},
@@ -131,22 +132,14 @@ pub struct LoadedPage {
     page: Page,
     profile: Option<Id>,
     title: String,
+    /// The site it is on, once it is on one.
+    host: Option<String>,
     loading: bool,
     /// Also when it is muted.
     playing: bool,
     progress: f64,
     pub back: bool,
     pub forward: bool,
-}
-
-type Answer = Box<dyn FnOnce(&mut Browser, bool, &mut Window, &mut Context<Browser>)>;
-
-struct Question {
-    title: String,
-    detail: String,
-    yes: String,
-    no: Option<String>,
-    answer: Answer,
 }
 
 pub struct Browser {
@@ -189,9 +182,8 @@ pub struct Browser {
     pub menu: Option<Menu>,
     /// The text, and what will take it away.
     pub toast: Option<(SharedString, Task<()>)>,
-    /// GPUI shows one question at a time and would forget the one before.
-    questions: VecDeque<Question>,
-    asking: bool,
+    /// The oldest first. Dropped unanswered, one is a no.
+    pub questions: Vec<Question>,
     save_queued: bool,
     /// The mouse has the sidebar out over the page (`SidebarMode::OnHover`).
     sidebar_out: bool,
@@ -284,8 +276,7 @@ impl Browser {
             emoji_field,
             menu: None,
             toast: None,
-            questions: VecDeque::new(),
-            asking: false,
+            questions: Vec::new(),
             save_queued: false,
             sidebar_out: false,
             page_fullscreen: false,
@@ -443,8 +434,9 @@ impl Browser {
         self.fill_space_fields(window, cx);
     }
 
+    /// Gives the keyboard to the page, or to the question over it.
     pub fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.page_view.read(cx).focus.clone();
+        let focus = self.question_focus(cx).unwrap_or_else(|| self.page_view.read(cx).focus.clone());
         window.focus(&focus, cx);
     }
 
@@ -551,11 +543,12 @@ impl Browser {
         // `PageView::show` is what brings a page out.
         page.set_hidden(true);
         page.set_dark(self.settings.website_appearance.forces_dark());
-        self.pages.insert(id, LoadedPage { page, profile, title: String::new(), loading: false, playing: false, progress: 0., back: false, forward: false });
+        self.pages.insert(id, LoadedPage { page, profile, title: String::new(), host: None, loading: false, playing: false, progress: 0., back: false, forward: false });
     }
 
     fn drop_page(&mut self, id: Id) {
         let Some(LoadedPage { page, .. }) = self.pages.remove(&id) else { return };
+        self.questions.retain(|question| !question.is_from(page.id()));
         if self.is_downloading(page.id()) {
             page.set_hidden(true);
             page.set_muted(true);
@@ -601,8 +594,14 @@ impl Browser {
                 self.changed(window, cx);
             }
             PageEvent::Url(url) => {
+                let host = typed_url::host(&url);
+                let before = std::mem::replace(&mut loaded.host, host.clone());
                 self.store.note_url(id, &url);
                 self.changed(window, cx);
+                // What a site asked for isn't to be answered on another.
+                if before.is_some() && before != host {
+                    self.forget_questions(|question| question.is_from(page), window, cx);
+                }
             }
             PageEvent::Loading { loading, back, forward } => {
                 (loaded.loading, loaded.back, loaded.forward) = (loading, back, forward);
@@ -635,36 +634,22 @@ impl Browser {
             }
             PageEvent::External(url) => {
                 let scheme = url.split(':').next().unwrap_or_default().to_owned();
-                self.ask(
-                    Question {
-                        title: t_with("Open this {} link in another app?", &scheme),
-                        detail: url.clone(),
-                        yes: t("Open").to_owned(),
-                        no: Some(t("Cancel").to_owned()),
-                        answer: Box::new(move |_, open, _, cx| {
-                            if open {
-                                cx.open_url(&url);
-                            }
-                        }),
-                    },
-                    window,
-                    cx,
-                );
+                let detail = url.clone();
+                let site = loaded.host.clone();
+                let title = t_with("Open this {} link in another app?", &scheme);
+                let open = move |_: &mut Self, open: bool, _: &mut Window, cx: &mut Context<Self>| {
+                    if open {
+                        cx.open_url(&url);
+                    }
+                };
+                let question = Question::new(title, detail, "Open", open, cx).on_page(page, site);
+                self.ask(question, window, cx);
             }
             PageEvent::Ask(ask) => {
-                let answer = ask.answer;
-                self.ask(
-                    Question {
-                        title: ask.title,
-                        detail: ask.detail,
-                        yes: ask.yes.to_owned(),
-                        no: ask.no.map(str::to_owned),
-                        answer: Box::new(move |_, yes, _, _| answer(yes)),
-                    },
-                    window,
-                    cx,
-                );
+                let question = Question::asked(page, ask, window, cx);
+                self.ask(question, window, cx);
             }
+            PageEvent::AskOver(kind) => self.forget_questions(|question| question.is_from(page) && question.is(kind), window, cx),
             PageEvent::PickFiles(pick) => self.pick_files(pick, cx),
             PageEvent::Menu(menu) => {
                 if is_selected {
@@ -701,32 +686,6 @@ impl Browser {
                 self.show_toast(t("The page crashed. Refresh to load it again."), cx);
             }
         }
-    }
-
-    fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
-        self.questions.push_back(question);
-        self.ask_next(window, cx);
-    }
-
-    fn ask_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.asking {
-            return;
-        }
-        let Some(question) = self.questions.pop_front() else { return };
-        self.asking = true;
-        let buttons: Vec<&str> = std::iter::once(question.yes.as_str()).chain(question.no.as_deref()).collect();
-        let detail = Some(question.detail.as_str()).filter(|detail| !detail.is_empty());
-        let chosen = window.prompt(PromptLevel::Info, &question.title, detail, &buttons, cx);
-        let answer = question.answer;
-        cx.spawn_in(window, async move |this, cx| {
-            let yes = matches!(chosen.await, Ok(0));
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.asking = false;
-                answer(this, yes, window, cx);
-                this.ask_next(window, cx);
-            });
-        })
-        .detach();
     }
 
     fn pick_files(&mut self, pick: FilePick, cx: &mut Context<Self>) {
@@ -1014,19 +973,14 @@ impl Browser {
                 "Use Keyring",
             )
         };
-        let question = Question {
-            title: t(title).to_owned(),
-            detail: t(detail).to_owned(),
-            yes: t(yes).to_owned(),
-            no: Some(t("Cancel").to_owned()),
-            answer: Box::new(move |this, yes, _, cx| {
-                if yes {
-                    this.store.update_session(|session| session.gnome_keyring = !using);
-                    this.save_soon(cx);
-                    this.show_toast(t("Restart Arcus for the change to apply"), cx);
-                }
-            }),
+        let answer = move |this: &mut Self, yes: bool, _: &mut Window, cx: &mut Context<Self>| {
+            if yes {
+                this.store.update_session(|session| session.gnome_keyring = !using);
+                this.save_soon(cx);
+                this.show_toast(t("Restart Arcus for the change to apply"), cx);
+            }
         };
+        let question = Question::new(t(title).to_owned(), t(detail).to_owned(), yes, answer, cx);
         self.ask(question, window, cx);
     }
 
@@ -1036,36 +990,28 @@ impl Browser {
             self.show_toast(t("This is your only space"), cx);
             return;
         }
-        let question = Question {
-            title: t_with("Delete {}?", &space.title),
-            detail: t("Its tabs go to the archive. Its folders are removed.").to_owned(),
-            yes: t("Delete").to_owned(),
-            no: Some(t("Cancel").to_owned()),
-            answer: Box::new(move |this, delete, window, cx| {
-                if delete {
-                    let gone = this.store.delete_space(id, Timestamp::now());
-                    this.drop_pages(&gone);
-                    this.changed(window, cx);
-                }
-            }),
+        let answer = move |this: &mut Self, delete: bool, window: &mut Window, cx: &mut Context<Self>| {
+            if delete {
+                let gone = this.store.delete_space(id, Timestamp::now());
+                this.drop_pages(&gone);
+                this.changed(window, cx);
+            }
         };
+        let detail = t("Its tabs go to the archive. Its folders are removed.").to_owned();
+        let question = Question::new(t_with("Delete {}?", &space.title), detail, "Delete", answer, cx).destroys();
         self.ask(question, window, cx);
     }
 
     pub fn ask_clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let question = Question {
-            title: t("Clear your history?").to_owned(),
-            detail: t("The command bar will no longer suggest the pages you visited. Open tabs stay.").to_owned(),
-            yes: t("Clear").to_owned(),
-            no: Some(t("Cancel").to_owned()),
-            answer: Box::new(|this, clear, _, cx| {
-                if clear {
-                    this.history.clear();
-                    this.save_soon(cx);
-                    this.fill_history(cx);
-                }
-            }),
+        let answer = |this: &mut Self, clear: bool, _: &mut Window, cx: &mut Context<Self>| {
+            if clear {
+                this.history.clear();
+                this.save_soon(cx);
+                this.fill_history(cx);
+            }
         };
+        let detail = t("The command bar will no longer suggest the pages you visited. Open tabs stay.").to_owned();
+        let question = Question::new(t("Clear your history?").to_owned(), detail, "Clear", answer, cx).destroys();
         self.ask(question, window, cx);
     }
 
@@ -1081,7 +1027,7 @@ impl Browser {
         let session = self.store.session();
         let may = session.sidebar() == SidebarMode::OnHover && !self.page_fullscreen;
         // What waits for an answer isn't covered. A sidebar already out can stay.
-        let may = may && (self.sidebar_out || (self.command_bar.is_none() && !self.asking));
+        let may = may && (self.sidebar_out || (self.command_bar.is_none() && self.front_question().is_none()));
         let out = may && x.is_some_and(|x| floating_sidebar_is_out(self.sidebar_out, x, session.sidebar_width));
         if out != self.sidebar_out {
             self.sidebar_out = out;
@@ -1161,7 +1107,8 @@ impl Browser {
                 .children(page)
                 .children(internal)
                 .children(progress.map(|progress| div().absolute().top_0().left_0().h(px(2.)).w(gpui::relative(progress.clamp(0., 1.))).bg(look.ink(0.45))))
-                .children(self.render_find_bar(cx)),
+                .children(self.render_find_bar(cx))
+                .children(self.render_page_questions(cx)),
         )
     }
 
@@ -1237,6 +1184,7 @@ impl Render for Browser {
             .when(mode == SidebarMode::OnHover, |content| content.child(self.watch_mouse(cx)))
             .children(self.render_downloads(cx))
             .children(self.render_toast())
+            .children(self.render_own_question(cx))
             .children(self.render_command_bar(cx))
             .children(self.render_menu(cx));
 

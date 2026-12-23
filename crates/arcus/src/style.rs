@@ -51,6 +51,16 @@ impl Look {
     pub fn border(self) -> Hsla {
         self.ink(0.12)
     }
+
+    /// What is written on solid ink.
+    pub fn paper(self) -> Hsla {
+        if self.dark { black() } else { white() }
+    }
+
+    /// A button for what can't be undone.
+    pub fn danger(self) -> Hsla {
+        rgb(0xB93A32).into()
+    }
 }
 
 /// A plain shadow below, for what lies over something else.
