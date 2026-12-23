@@ -16,6 +16,7 @@ pub mod language;
 pub mod model;
 pub mod passwords;
 pub mod paths;
+pub mod permissions;
 pub mod persistence;
 pub mod search;
 pub mod session;

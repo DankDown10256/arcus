@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use arcus_core::language::t;
+use arcus_core::{Id, language::t, permissions::Permission};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Image, KeyDownEvent, MouseButton, SharedString, Stateful,
     Window, black, deferred, div, ease_out_quint, img, prelude::*, px,
@@ -122,6 +122,19 @@ impl Question {
             answer: Box::new(move |_, reply, _, _| answer(reply)),
             ..Question::new(title, detail, "OK", |_, _, _, _| (), cx).on_page(page, site)
         }
+    }
+
+    /// Writes the answer down for the settings. One that closes unanswered leaves no trace.
+    pub fn noted(self, origin: String, profile: Option<Id>, permissions: Vec<Permission>) -> Self {
+        let answer = self.answer;
+        let noting: Answer = Box::new(move |browser, reply, window, cx| {
+            for permission in permissions {
+                browser.permissions.note(&origin, profile, permission, reply.is_some());
+            }
+            browser.save_soon(cx);
+            answer(browser, reply, window, cx);
+        });
+        Question { answer: noting, ..self }
     }
 
     fn is_request(&self) -> bool {

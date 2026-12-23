@@ -19,7 +19,8 @@ It is a young browser, and it has been used more on Linux than on Windows. If so
   your past searches, from the history on your computer only
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
 - An icon on the tabs that play sound, to mute them in one click. Clear leaves them open
-- Find in page, zoom, site permissions, developer tools
+- Find in page, zoom, developer tools
+- Site permissions, asked once for each site. `arcus::settings/privacy` lists your answers and takes them back
 - Copy or save an image with a right click
 - A list of your downloads, to follow, pause, cancel or open them
 - Your history by day, with a search

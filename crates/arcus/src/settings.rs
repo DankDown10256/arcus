@@ -13,11 +13,13 @@ use arcus_core::{
     internal::{InternalPage, SettingsPage},
     language::{Language, t, t_with},
     model::Space,
+    permissions::Permission,
     search::SearchEngine,
     session::SidebarMode,
     settings::{Appearance, Change},
     store::Placement,
     theme::SpaceTheme,
+    typed_url,
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, Focusable, FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton, PathPromptOptions, SharedString, Stateful, Window, div, img,
@@ -25,6 +27,7 @@ use gpui::{
 };
 
 use crate::{
+    assets::icon,
     browser::{Browser, is_dark},
     chromium,
     sidebar::space_face,
@@ -439,6 +442,44 @@ impl Browser {
                 self.switch("keyring", self.store.session().gnome_keyring, cx, |this, window, cx| this.ask_gnome_keyring(window, cx)),
             ))
         })
+        .child(self.render_permissions(cx))
+    }
+
+    fn render_permissions(&self, cx: &mut Context<Self>) -> Div {
+        let look = self.look;
+        let sites = self.permissions.sites();
+        let detail = if sites.is_empty() { "No site has asked for anything yet." } else { "What you answered when they asked. Remove a site to have it ask again." };
+        let rows: Vec<_> = sites
+            .into_iter()
+            .enumerate()
+            .map(|(i, (origin, allowed, refused))| {
+                let host = typed_url::host(origin).unwrap_or_else(|| origin.to_owned());
+                let names = |list: &[Permission]| list.iter().map(|permission| t(permission.name())).collect::<Vec<_>>().join(", ");
+                let answers: Vec<_> = [("Allowed: {}", allowed), ("Not allowed: {}", refused)]
+                    .into_iter()
+                    .filter(|(_, list)| !list.is_empty())
+                    .map(|(text, list)| div().text_size(px(12.)).text_color(look.ink(0.5)).child(SharedString::from(t_with(text, &names(&list)))))
+                    .collect();
+                let picture = match self.favicons.get(&host) {
+                    Some(picture) => img(picture).size(px(16.)).flex_none().into_any_element(),
+                    None => icon("globe").size(px(16.)).flex_none().text_color(look.ink(0.5)).into_any_element(),
+                };
+                let origin = origin.to_owned();
+                let remove = self.icon_button(("forget-site", i), "close", "Ask Again", cx, move |this, _, cx| {
+                    for answer in this.permissions.forget(&origin) {
+                        this.engine.forget_permission(&answer);
+                    }
+                    this.save_soon(cx);
+                    cx.notify();
+                });
+                line(look)
+                    .gap(px(12.))
+                    .child(picture)
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().child(SharedString::from(host))).children(answers))
+                    .child(remove)
+            })
+            .collect();
+        div().child(div().pt(px(20.)).pb(px(8.)).child(words(look, t("Site permissions").into(), t(detail).into()))).children(rows)
     }
 
     fn render_shortcuts(&self) -> Div {

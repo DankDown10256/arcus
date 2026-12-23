@@ -19,6 +19,7 @@ use arcus_core::{
     language::{self, Language, t, t_with},
     model::{SidebarDocument, SidebarItem},
     paths::Paths,
+    permissions::Permissions,
     persistence::JsonFile,
     session::{FLOATING_MARGIN, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, Session, SidebarMode, floating_sidebar_is_out, wants_gnome_keyring},
     settings::{Change, Settings, SettingsFile, wanted_language},
@@ -83,6 +84,7 @@ pub struct Files {
     archive: JsonFile,
     history: JsonFile,
     downloads: JsonFile,
+    permissions: JsonFile,
     extensions: JsonFile,
     session: JsonFile,
     settings: JsonFile,
@@ -93,6 +95,7 @@ pub struct Saved {
     store: Store,
     history: History,
     downloads: Downloads,
+    permissions: Permissions,
     extensions: Extensions,
     settings_file: SettingsFile,
     files: Files,
@@ -126,6 +129,7 @@ impl Saved {
             archive: JsonFile::new(&paths.data, "archive.json"),
             history: JsonFile::new(&paths.data, "history.json"),
             downloads: JsonFile::new(&paths.data, "downloads.json"),
+            permissions: JsonFile::new(&paths.data, "permissions.json"),
             extensions: JsonFile::new(&paths.data, EXTENSIONS_FILE),
             session: JsonFile::new(&paths.data, SESSION_FILE),
             settings: JsonFile::new(&paths.data, SETTINGS_FILE),
@@ -136,10 +140,11 @@ impl Saved {
             Store::new(document, files.archive.load()?.unwrap_or_default(), files.session.load()?.unwrap_or_default(), settings_file.settings(), now);
         let history = History::new(files.history.load()?.unwrap_or_default());
         let downloads = Downloads::new(files.downloads.load()?.unwrap_or_default());
+        let permissions = Permissions::new(files.permissions.load()?.unwrap_or_default());
         let extensions = Extensions::new(files.extensions.load()?.unwrap_or_default(), &paths.data);
         extensions.tidy();
         let favicons = Favicons::new(paths.data.join("Favicons"));
-        Ok(Saved { store, history, downloads, extensions, settings_file, files, favicons, data_folder: paths.data.clone() })
+        Ok(Saved { store, history, downloads, permissions, extensions, settings_file, files, favicons, data_folder: paths.data.clone() })
     }
 
     pub fn session(&self) -> &Session {
@@ -190,6 +195,7 @@ pub struct Browser {
     /// The one the settings show in full.
     pub password_shown: Option<Id>,
 
+    pub permissions: Permissions,
     pub downloads: Downloads,
     /// Chromium's names for the downloads of this run: the page, and its number there.
     pub downloading: HashMap<(PageId, u32), Id>,
@@ -314,6 +320,7 @@ impl Browser {
             declined: HashSet::new(),
             password_field,
             password_shown: None,
+            permissions: saved.permissions,
             downloads: saved.downloads,
             downloading: HashMap::new(),
             finishing: Vec::new(),
@@ -435,6 +442,10 @@ impl Browser {
         if self.downloads.dirty {
             let result = self.files.downloads.save(&self.downloads.items());
             note(&mut self.downloads.dirty, result);
+        }
+        if self.permissions.dirty {
+            let result = self.files.permissions.save(&self.permissions.answers());
+            note(&mut self.permissions.dirty, result);
         }
         if self.extensions.dirty {
             let result = self.files.extensions.save(&self.extensions.items());
@@ -727,6 +738,11 @@ impl Browser {
             }
             PageEvent::Ask(ask) => {
                 let question = Question::asked(page, ask, window, cx);
+                self.ask(question, window, cx);
+            }
+            PageEvent::AskPermission { ask, origin, permissions } => {
+                let profile = loaded.profile;
+                let question = Question::asked(page, ask, window, cx).noted(origin, profile, permissions);
                 self.ask(question, window, cx);
             }
             PageEvent::AskOver(kind) => self.forget_questions(|question| question.is_from(page) && question.is(kind), window, cx),

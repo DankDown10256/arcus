@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        Arc, LazyLock, Mutex, MutexGuard,
+        Arc, LazyLock, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
@@ -22,6 +22,7 @@ use arcus_core::{
     language::{t, t_with},
     passwords::LoginReport,
     paths::Paths,
+    permissions::{Answer, Permission},
     typed_url,
 };
 use cef::*;
@@ -64,6 +65,8 @@ pub enum PageEvent {
     /// A link for another program, such as mailto:.
     External(String),
     Ask(Ask),
+    /// Chromium goes by the answer from then on, for this origin. Without permissions, it asks each time.
+    AskPermission { ask: Ask, origin: String, permissions: Vec<Permission> },
     /// The page no longer waits for an answer to these.
     AskOver(AskKind),
     /// The Chrome Web Store wants an extension added, removed or switched. Its page waits for the answer.
@@ -316,6 +319,19 @@ impl Engine {
         post_task(ThreadId::UI, Some(&mut fetch));
     }
 
+    /// The site has to ask again.
+    pub fn forget_permission(&self, answer: &Answer) {
+        let context = match answer.profile {
+            Some(profile) => self.context(profile),
+            None => request_context_get_global_context(),
+        };
+        let Some(context) = context else { return };
+        let origin = CefString::from(answer.origin.as_str());
+        for &kind in content_settings(answer.permission) {
+            context.set_content_setting(Some(&origin), Some(&origin), kind, ContentSettingValues::DEFAULT);
+        }
+    }
+
     /// Lets go of what Chromium wants back before it shuts down.
     pub fn release(&self) {
         self.contexts.borrow_mut().clear();
@@ -368,6 +384,17 @@ pub struct Shared {
     frames: Mutex<Frames>,
     /// What stops or pauses each download that isn't over.
     downloads: Mutex<HashMap<u32, DownloadItemCallback>>,
+    /// The questions about the microphone and the camera that have no answer yet.
+    waiting: Mutex<Vec<Waiting>>,
+}
+
+/// With what each request was for. The question owns them: once it is gone, so are they, which is a no.
+type MediaRequests = Mutex<Vec<(u32, MediaAccessCallback)>>;
+
+struct Waiting {
+    origin: String,
+    permissions: Vec<Permission>,
+    requests: Weak<MediaRequests>,
 }
 
 /// What was asked of the page, also before Chromium had it ready.
@@ -452,6 +479,7 @@ impl Page {
             area: Mutex::new(Area { width: 1024.0, height: 768.0, scale: 1.0 }),
             frames: Mutex::default(),
             downloads: Mutex::default(),
+            waiting: Mutex::default(),
         }))
     }
 
@@ -1513,16 +1541,62 @@ wrap_permission_handler! {
     }
 
     impl PermissionHandler {
-        fn on_request_media_access_permission(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, requesting_origin: Option<&CefString>, requested_permissions: u32, callback: Option<&mut MediaAccessCallback>) -> i32 {
+        /// Chromium comes here every time, and leaves it to Arcus to look at what was answered before and to keep it.
+        fn on_request_media_access_permission(&self, browser: Option<&mut Browser>, _frame: Option<&mut Frame>, requesting_origin: Option<&CefString>, requested_permissions: u32, callback: Option<&mut MediaAccessCallback>) -> i32 {
             let Some(callback) = callback.cloned() else { return 0 };
-            let what = match requested_permissions & 0b11 {
-                0b11 => "use your camera and microphone",
-                0b10 => "use your camera",
-                0b01 => "use your microphone",
-                _ => "record your screen",
+            let mut permissions: Vec<_> = [(0b01, Permission::Microphone), (0b10, Permission::Camera)]
+                .into_iter()
+                .filter(|(bit, _)| requested_permissions & bit != 0)
+                .map(|(_, permission)| permission)
+                .collect();
+            let Some(settings) = browser.and_then(|browser| browser.host()).and_then(|host| host.request_context()).filter(|_| !permissions.is_empty()) else {
+                // As in other browsers, being allowed once isn't enough for the screen.
+                let answer = move |allowed: bool| if allowed { callback.cont(requested_permissions) } else { callback.cancel() };
+                self.page.send(permission(None, requesting_origin, "record your screen", Vec::new(), answer));
+                return 1;
             };
-            let answer = move |allowed: bool| if allowed { callback.cont(requested_permissions) } else { callback.cancel() };
-            self.page.send(PageEvent::Ask(permission(None, requesting_origin, what, answer)));
+            let kept = |permission: Permission| content_settings(permission).iter().map(|&kind| settings.content_setting(requesting_origin, requesting_origin, kind)).next();
+            if permissions.iter().any(|&permission| kept(permission) == Some(ContentSettingValues::BLOCK)) {
+                callback.cancel();
+                return 1;
+            }
+            permissions.retain(|&permission| kept(permission) != Some(ContentSettingValues::ALLOW));
+            let what = match permissions[..] {
+                [] => {
+                    callback.cont(requested_permissions);
+                    return 1;
+                }
+                [Permission::Microphone] => "use your microphone",
+                [Permission::Camera] => "use your camera",
+                _ => "use your camera and microphone",
+            };
+
+            let origin = given(requesting_origin);
+            let mut waiting = lock(&self.page.waiting);
+            waiting.retain(|question| question.requests.strong_count() > 0);
+            // Some sites ask again while they wait. One card is enough.
+            let same = waiting.iter().find(|question| question.origin == origin && question.permissions == permissions);
+            if let Some(requests) = same.and_then(|question| question.requests.upgrade()) {
+                lock(&requests).push((requested_permissions, callback));
+                return 1;
+            }
+            let requests = Arc::new(Mutex::new(vec![(requested_permissions, callback)]));
+            waiting.push(Waiting { origin: origin.clone(), permissions: permissions.clone(), requests: Arc::downgrade(&requests) });
+            drop(waiting);
+
+            let asked = permissions.clone();
+            let answer = move |allowed: bool| {
+                let origin = CefString::from(origin.as_str());
+                let value = if allowed { ContentSettingValues::ALLOW } else { ContentSettingValues::BLOCK };
+                for &kind in asked.iter().flat_map(|&permission| content_settings(permission)) {
+                    settings.set_content_setting(Some(&origin), Some(&origin), kind, value);
+                }
+                let requests = std::mem::take(&mut *lock(&requests));
+                for (requested, callback) in requests {
+                    if allowed { callback.cont(requested) } else { callback.cancel() }
+                }
+            };
+            self.page.send(permission(None, requesting_origin, what, permissions, answer));
             1
         }
 
@@ -1532,21 +1606,22 @@ wrap_permission_handler! {
 
         fn on_show_permission_prompt(&self, _browser: Option<&mut Browser>, prompt_id: u64, requesting_origin: Option<&CefString>, requested_permissions: u32, callback: Option<&mut PermissionPromptCallback>) -> i32 {
             let Some(callback) = callback.cloned() else { return 0 };
-            let Some(what) = permission_name(requested_permissions) else {
+            let Some((what, kept)) = permission_name(requested_permissions) else {
                 callback.cont(PermissionRequestResult::DENY);
                 return 1;
             };
             let answer = move |allowed: bool| callback.cont(if allowed { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY });
-            self.page.send(PageEvent::Ask(permission(Some(prompt_id), requesting_origin, what, answer)));
+            // Chromium keeps the answer to these by itself.
+            self.page.send(permission(Some(prompt_id), requesting_origin, what, kept.into_iter().collect(), answer));
             1
         }
     }
 }
 
-fn permission(number: Option<u64>, origin: Option<&CefString>, what: &'static str, answer: impl FnOnce(bool) + Send + 'static) -> Ask {
+fn permission(number: Option<u64>, origin: Option<&CefString>, what: &'static str, permissions: Vec<Permission>, answer: impl FnOnce(bool) + Send + 'static) -> PageEvent {
     let origin = given(origin);
-    let site = typed_url::host(&origin).unwrap_or(origin);
-    Ask {
+    let site = typed_url::host(&origin).unwrap_or_else(|| origin.clone());
+    let ask = Ask {
         kind: AskKind::Permission(number),
         title: t("{} wants to {what}").replace("{what}", t(what)).replacen("{}", &site, 1),
         site: Some(site),
@@ -1555,26 +1630,47 @@ fn permission(number: Option<u64>, origin: Option<&CefString>, what: &'static st
         no: Some(t("Don't Allow")),
         fields: Vec::new(),
         answer: Box::new(move |reply| answer(reply.is_some())),
-    }
+    };
+    PageEvent::AskPermission { ask, origin, permissions }
 }
 
-/// None for a kind Arcus has no words for: it is refused. The numbers are `cef_permission_request_types_t`.
-fn permission_name(kinds: u32) -> Option<&'static str> {
+/// None for a kind Arcus has no words for: it is refused. The numbers are `cef_permission_request_types_t`. Files are
+/// asked about one by one, so there is no lasting answer to keep.
+fn permission_name(kinds: u32) -> Option<(&'static str, Option<Permission>)> {
     [
-        (1 << 8, "know your location"),
-        (1 << 15, "send you notifications"),
-        (1 << 4, "read your clipboard"),
-        (1 << 2, "use your camera"),
-        (1 << 12, "use your microphone"),
-        (1 << 14, "download several files"),
-        (1 << 24, "change files on your computer"),
-        (1 << 26, "reach devices on your network"),
-        (1 << 27, "reach other apps on this computer"),
+        (1 << 8, "know your location", Some(Permission::Location)),
+        (1 << 15, "send you notifications", Some(Permission::Notifications)),
+        (1 << 4, "read your clipboard", Some(Permission::Clipboard)),
+        (1 << 2, "use your camera", Some(Permission::Camera)),
+        (1 << 12, "use your microphone", Some(Permission::Microphone)),
+        (1 << 13, "use your MIDI devices", Some(Permission::Midi)),
+        (1 << 14, "download several files", Some(Permission::SeveralDownloads)),
+        (1 << 23, "see how your screens are arranged", Some(Permission::Screens)),
+        (1 << 24, "change files on your computer", None),
+        (1 << 26, "reach devices on your network", Some(Permission::LocalNetwork)),
+        (1 << 27, "reach other apps on this computer", Some(Permission::OtherApps)),
     ]
     .into_iter()
     // Every kind asked for has to have words, or the question would hide one.
-    .find(|(kind, _)| kinds == *kind)
-    .map(|(_, words)| words)
+    .find(|(kind, ..)| kinds == *kind)
+    .map(|(_, words, permission)| (words, permission))
+}
+
+/// Where Chromium keeps the answer.
+fn content_settings(permission: Permission) -> &'static [ContentSettingTypes] {
+    match permission {
+        Permission::Microphone => &[ContentSettingTypes::MEDIASTREAM_MIC],
+        Permission::Camera => &[ContentSettingTypes::MEDIASTREAM_CAMERA],
+        Permission::Location => &[ContentSettingTypes::GEOLOCATION, ContentSettingTypes::GEOLOCATION_WITH_OPTIONS],
+        Permission::Notifications => &[ContentSettingTypes::NOTIFICATIONS],
+        Permission::Clipboard => &[ContentSettingTypes::CLIPBOARD_READ_WRITE],
+        Permission::Midi => &[ContentSettingTypes::MIDI_SYSEX, ContentSettingTypes::MIDI],
+        Permission::SeveralDownloads => &[ContentSettingTypes::AUTOMATIC_DOWNLOADS],
+        Permission::Screens => &[ContentSettingTypes::WINDOW_MANAGEMENT],
+        Permission::LocalNetwork => &[ContentSettingTypes::LOCAL_NETWORK],
+        Permission::OtherApps => &[ContentSettingTypes::LOOPBACK_NETWORK],
+        Permission::Unknown => &[],
+    }
 }
 
 wrap_jsdialog_handler! {
