@@ -104,8 +104,9 @@ fn write_u32(bytes: &mut [u8], at: usize, value: u32) -> Option<()> {
 }
 
 /// Puts the icon in a 64-bit program that already has one. A program's resources are a tree of type, number and
-/// language. The tree is copied to a new section at the end, where its icons are replaced. The other resources stay
-/// where they are, since the tree gives their place in the program and not in the section.
+/// language. The tree is copied to a new section at the end with all its resources, where its icons are replaced.
+/// Nothing may lead back to the old section: a resource outside of the declared area could make Windows refuse the
+/// program.
 pub fn set(program: &mut Vec<u8>) -> Option<()> {
     let header = read_u32(program, 0x3C)? as usize;
     let optional = header + 24;
@@ -138,6 +139,7 @@ pub fn set(program: &mut Vec<u8>) -> Option<()> {
     let icons: Vec<_> = (1..).zip(bitmaps).collect();
     let groups = GROUPS.map(|number| (number, group.clone()));
     let mut tree = program.get(tree_at..tree_at + resources_size)?.to_vec();
+    relocate(&mut tree, 0, resources, address)?;
     replace(&mut tree, ICON, &icons, address)?;
     replace(&mut tree, GROUP_ICON, &groups, address)?;
 
@@ -158,6 +160,31 @@ pub fn set(program: &mut Vec<u8>) -> Option<()> {
     write_u32(program, optional + 56, (address + size).next_multiple_of(section_alignment))?;
     write_u32(program, optional + 128, address)?;
     write_u32(program, optional + 132, size)
+}
+
+/// Has the resources of a folder, and of those in it, lead to their copy in the tree at `to` and not to the one at
+/// `from`. Fails if one isn't in the tree, since it wouldn't be in its copy either.
+fn relocate(tree: &mut [u8], folder: usize, from: u32, to: u32) -> Option<()> {
+    let entries = read_u16(tree, folder + 12)? + read_u16(tree, folder + 14)?;
+    for entry in (0..entries).map(|i| folder + 16 + 8 * i) {
+        let next = read_u32(tree, entry + 4)?;
+        let place = (next & !FOLDER) as usize;
+        if next & FOLDER != 0 {
+            // Folders come after the one they are in. This also stops at a tree that loops.
+            if place <= folder {
+                return None;
+            }
+            relocate(tree, place, from, to)?;
+        } else {
+            let start = read_u32(tree, place)?.checked_sub(from)?;
+            let end = start.checked_add(read_u32(tree, place + 4)?)?;
+            if end as usize > tree.len() {
+                return None;
+            }
+            write_u32(tree, place, to + start)?;
+        }
+    }
+    Some(())
 }
 
 /// Adds these resources after the tree, and has its entry for their type lead to them. They go by growing number.
@@ -231,6 +258,23 @@ mod tests {
         let data = read_u32(&tree, place).unwrap() as usize - 0x1000;
         assert_eq!(&tree[data..data + 3], b"two");
         assert_eq!(read_u32(&tree, place + 4), Some(3));
+    }
+
+    #[test]
+    fn a_moved_resource_leads_to_its_copy() {
+        let mut tree = Vec::new();
+        folder(&mut tree, &[(ICON, FOLDER | 24)]);
+        folder(&mut tree, &[(ENGLISH, 48)]);
+        for value in [0x1000 + 64, 3, 0, 0] {
+            tree.extend(u32::to_le_bytes(value));
+        }
+        tree.extend(b"one");
+        let mut outside = tree.clone();
+        assert!(relocate(&mut tree, 0, 0x1000, 0x5000).is_some());
+        assert_eq!(read_u32(&tree, 48), Some(0x5000 + 64));
+
+        write_u32(&mut outside, 52, 4).unwrap();
+        assert!(relocate(&mut outside, 0, 0x1000, 0x5000).is_none());
     }
 
     #[test]
