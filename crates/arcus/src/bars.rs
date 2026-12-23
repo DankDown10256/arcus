@@ -47,7 +47,7 @@ impl Browser {
         self.command_field.update(cx, |field, cx| field.start(text, t(placeholder), window, cx));
         self.command_bar = Some(CommandBar { mode, rows: Vec::new(), chosen: 0 });
         self.close_menu(cx);
-        self.update_suggestions(cx);
+        self.update_suggestions(window, cx);
         cx.focus_view(&self.command_field, window);
     }
 
@@ -58,17 +58,21 @@ impl Browser {
         }
     }
 
-    pub fn update_suggestions(&mut self, cx: &mut Context<Self>) {
+    /// Lists what goes with the typed text, and completes it in the field when it starts a known address.
+    pub fn update_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bar) = &mut self.command_bar else { return };
         bar.chosen = 0;
-        bar.rows = match bar.mode {
-            Mode::Name(_) => Vec::new(),
-            Mode::NewTab | Mode::EditAddress => {
-                let home = dirs::home_dir();
-                let text = self.command_field.read(cx).text();
-                suggestions::suggest(text, &self.store, &self.history, self.settings.search_engine, home.as_deref(), Timestamp::now())
+        bar.rows = Vec::new();
+        if matches!(bar.mode, Mode::NewTab | Mode::EditAddress) {
+            let (home, now) = (dirs::home_dir(), Timestamp::now());
+            let field = self.command_field.read(cx);
+            let text = field.text();
+            let completion = if field.is_adding() { suggestions::complete(text, &self.history, now) } else { None };
+            bar.rows = suggestions::suggest(text, completion.as_ref(), &self.store, &self.history, self.settings.search_engine, home.as_deref(), now);
+            if let Some(completion) = completion {
+                self.command_field.update(cx, |field, cx| field.propose(&completion.rest, window, cx));
             }
-        };
+        }
         cx.notify();
     }
 

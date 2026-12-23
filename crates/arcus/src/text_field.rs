@@ -61,6 +61,8 @@ pub struct TextField {
     bounds: Option<Bounds<Pixels>>,
     scrolled: Pixels,
     selecting: bool,
+    /// The last change added text at the end, so an end can be proposed for it.
+    adding: bool,
 }
 
 impl EventEmitter<Changed> for TextField {}
@@ -84,6 +86,7 @@ impl TextField {
             bounds: None,
             scrolled: px(0.),
             selecting: false,
+            adding: false,
         }
     }
 
@@ -96,7 +99,24 @@ impl TextField {
         self.text = text.replace(['\n', '\r'], " ");
         self.placeholder = placeholder.into();
         self.marked = None;
+        self.adding = false;
         self.select_everything();
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+
+    /// Whether the text was just added to at its end. Not after erasing, or what was erased would come back.
+    pub fn is_adding(&self) -> bool {
+        self.adding
+    }
+
+    /// Puts an end after the text, selected so that typing goes over it. Like `start`, it doesn't count as a change.
+    pub fn propose(&mut self, end: &str, window: &Window, cx: &mut Context<Self>) {
+        let typed = self.text.len();
+        self.text.push_str(end);
+        self.selection = typed..self.text.len();
+        self.reversed = false;
+        self.adding = false;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -278,6 +298,7 @@ impl EntityInputHandler for TextField {
         let end = self.replace(range, &text) + text.len();
         self.marked = None;
         self.selection = end..end;
+        self.adding = !text.is_empty() && end == self.text.len();
         window.notify_text_input_changed(&self.focus);
         cx.emit(Changed);
         cx.notify();
@@ -287,6 +308,8 @@ impl EntityInputHandler for TextField {
         let start = self.replace(range, text);
         let end = start + text.len();
         self.marked = (!text.is_empty()).then_some(start..end);
+        // The input method isn't done with it.
+        self.adding = false;
         self.selection = match selected {
             Some(selected) => {
                 let from = self.to_utf16(start);

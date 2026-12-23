@@ -15,7 +15,8 @@ It is an early version. Expect bugs, and don't make it your main browser yet.
 
 - Spaces, each with its own theme, and separate cookies if you give them different profiles
 - Favorites, pinned tabs, folders, and Today tabs that get archived when you stop using them
-- A command bar for addresses, searches, open tabs, history and commands
+- A command bar for addresses, searches, open tabs, history and commands. It completes the addresses you use and finds
+  your past searches, from the history on your computer only
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
 - Find in page, zoom, site permissions, developer tools
 - A list of your downloads, to follow, pause, cancel or open them

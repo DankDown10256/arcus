@@ -191,6 +191,7 @@ fn french(text: &str) -> Option<&'static str> {
         "Space's name" => "Nom de l'espace",
         "Open address" => "Ouvrir l'adresse",
         "Search {}" => "Rechercher avec {}",
+        "Past search" => "Recherche passée",
         "Command" => "Commande",
         "Switch to tab" => "Aller à l'onglet",
 

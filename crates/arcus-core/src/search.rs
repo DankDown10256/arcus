@@ -1,5 +1,6 @@
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
+use url::Url;
 
 const QUERY: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
@@ -51,8 +52,9 @@ impl SearchEngine {
         }
     }
 
-    pub fn search_url(self, query: &str) -> String {
-        let base = match self {
+    /// The address of its results, up to what is searched.
+    fn base(self) -> &'static str {
+        match self {
             Self::Google => "https://www.google.com/search?q=",
             Self::DuckDuckGo => "https://duckduckgo.com/?q=",
             Self::Bing => "https://www.bing.com/search?q=",
@@ -60,9 +62,24 @@ impl SearchEngine {
             Self::Kagi => "https://kagi.com/search?q=",
             Self::Ecosia => "https://www.ecosia.org/search?q=",
             Self::Startpage => "https://www.startpage.com/sp/search?query=",
-        };
-        format!("{base}{}", utf8_percent_encode(query.trim(), QUERY))
+        }
     }
+
+    pub fn search_url(self, query: &str) -> String {
+        format!("{}{}", self.base(), utf8_percent_encode(query.trim(), QUERY))
+    }
+}
+
+/// What was searched, if this is the address of an engine's results. Engines add their own parameters around it.
+pub fn searched(url: &str) -> Option<String> {
+    let name = SearchEngine::ALL.into_iter().find_map(|engine| {
+        let (page, name) = engine.base().split_once('?')?;
+        url.strip_prefix(page)?.starts_with('?').then(|| name.trim_end_matches('='))
+    })?;
+    let url = Url::parse(url).ok()?;
+    let (_, query) = url.query_pairs().find(|(key, _)| key == name)?;
+    let query = query.trim();
+    (!query.is_empty()).then(|| query.to_owned())
 }
 
 #[cfg(test)]
@@ -73,6 +90,17 @@ mod tests {
     fn every_engine_is_read_back_from_its_key() {
         for engine in SearchEngine::ALL {
             assert_eq!(SearchEngine::from(engine.key()), engine);
+        }
+    }
+
+    #[test]
+    fn searches_are_read_back() {
+        for engine in SearchEngine::ALL {
+            assert_eq!(searched(&engine.search_url("été & c++")).as_deref(), Some("été & c++"));
+        }
+        assert_eq!(searched("https://www.google.com/search?sca_esv=1&q=two+words&hl=fr").as_deref(), Some("two words"));
+        for other in ["https://www.google.com/", "https://www.google.com/search?hl=fr", "https://duckduckgo.com/about?q=a", "https://example.com/search?q=a"] {
+            assert_eq!(searched(other), None, "{other}");
         }
     }
 

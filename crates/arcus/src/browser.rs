@@ -217,7 +217,7 @@ impl Browser {
         let subscriptions = vec![
             cx.subscribe_in(&space_field, window, |this, _, _: &Changed, window, cx| this.space_name_typed(window, cx)),
             cx.subscribe_in(&emoji_field, window, |this, _, _: &Changed, window, cx| this.space_emoji_typed(window, cx)),
-            cx.subscribe(&command_field, |this, _, _: &Changed, cx| this.update_suggestions(cx)),
+            cx.subscribe_in(&command_field, window, |this, _, _: &Changed, window, cx| this.update_suggestions(window, cx)),
             cx.subscribe(&find_field, |this, _, _: &Changed, cx| this.find(cx)),
             cx.subscribe(&history_field, |this, _, _: &Changed, cx| this.fill_history(cx)),
             cx.observe_window_appearance(window, |this, window, cx| {
