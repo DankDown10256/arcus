@@ -390,6 +390,7 @@ impl Browser {
             .items_end()
             .gap(px(4.))
             .child(self.render_downloads_button(cx))
+            .child(self.render_settings_button(cx))
             .child(div().flex_1().min_w_0().flex().flex_wrap().justify_center().gap(px(4.)).children(spaces))
             .child(add)
     }

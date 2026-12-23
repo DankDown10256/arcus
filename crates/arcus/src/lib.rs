@@ -17,6 +17,7 @@ mod page_view;
 mod passwords;
 mod questions;
 mod settings;
+mod settings_button;
 mod sidebar;
 mod style;
 mod text_field;
