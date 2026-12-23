@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::{
     Id, Timestamp,
     archive::{self, ArchivedItem, reason},
+    bookmarks::Bookmark,
     close_successor::{self, PinnedClose, ShownTabs},
     language::t,
     model::{ContainerKind, Extra, SidebarDocument, SidebarItem, Space},
@@ -725,6 +726,63 @@ impl Store {
         id
     }
 
+    /// Puts another browser's bookmarks in a Favorites folder of the pinned list, and says how many are new. What an
+    /// earlier import brought isn't added again.
+    pub fn import_bookmarks(&mut self, bookmarks: &[Bookmark], now: Timestamp) -> usize {
+        let pinned = self.focused_space().pinned_container_id;
+        let (folder, is_new) = self.folder_named(t("Favorites"), pinned, now);
+        let known = self.tabs_under(folder).into_iter().filter_map(|id| Some(self.item(id)?.tab()?.saved_url.clone())).collect();
+        let added = self.add_bookmarks(bookmarks, folder, &known, now);
+        if added > 0 {
+            self.session.expanded_folders.insert(folder);
+        } else if is_new {
+            self.remove_subtree(folder);
+        }
+        self.dirty.sidebar = true;
+        self.dirty.session = true;
+        added
+    }
+
+    fn add_bookmarks(&mut self, bookmarks: &[Bookmark], parent: Id, known: &HashSet<String>, now: Timestamp) -> usize {
+        let mut added = 0;
+        for bookmark in bookmarks {
+            match bookmark {
+                Bookmark::Page { url, .. } if known.contains(url) => {}
+                Bookmark::Page { name, url } => {
+                    let mut item = SidebarItem::new_tab(url, now);
+                    item.title = (!name.is_empty()).then(|| name.clone());
+                    let id = item.id;
+                    self.items.insert(id, item);
+                    self.list(id, parent, None);
+                    added += 1;
+                }
+                Bookmark::Folder { name, children } => {
+                    let (folder, is_new) = self.folder_named(name, parent, now);
+                    let inside = self.add_bookmarks(children, folder, known, now);
+                    if inside == 0 && is_new {
+                        self.remove_subtree(folder);
+                    }
+                    added += inside;
+                }
+            }
+        }
+        added
+    }
+
+    /// The folder of that name right under `parent`, and whether it had to be made.
+    fn folder_named(&mut self, name: &str, parent: Id, now: Timestamp) -> (Id, bool) {
+        let is_it = |item: &SidebarItem| item.is_folder() && !item.is_live_folder() && item.title.as_deref() == Some(name);
+        let children = self.item(parent).map(|item| item.children.as_slice()).unwrap_or_default();
+        if let Some(&id) = children.iter().find(|&&id| self.item(id).is_some_and(is_it)) {
+            return (id, false);
+        }
+        let folder = SidebarItem::new_folder(name, now);
+        let id = folder.id;
+        self.items.insert(id, folder);
+        self.list(id, parent, None);
+        (id, true)
+    }
+
     /// Removes a folder and archives its tabs. Returns them.
     pub fn delete_folder(&mut self, id: Id, now: Timestamp) -> Vec<Id> {
         if !self.item(id).is_some_and(SidebarItem::is_folder) {
@@ -1054,6 +1112,23 @@ mod tests {
         assert_eq!(store.rows(store.focused_space().pinned_container_id), [Row { id: folder, depth: 0 }]);
         store.select(a, now());
         assert!(store.is_expanded(folder), "selecting a tab opens the folder it is in");
+    }
+
+    #[test]
+    fn bookmarks_go_in_a_pinned_folder_once() {
+        let page = |name: &str| Bookmark::Page { name: name.to_owned(), url: format!("https://{name}.example/") };
+        let folder = |name: &str, children| Bookmark::Folder { name: name.to_owned(), children };
+        let mut store = store();
+        assert_eq!(store.import_bookmarks(&[folder("Empty", Vec::new())], now()), 0);
+        let list = store.focused_space().pinned_container_id;
+        assert!(store.rows(list).is_empty(), "nothing to import leaves no folder");
+
+        assert_eq!(store.import_bookmarks(&[page("a"), folder("Work", vec![page("b")])], now()), 2);
+        assert_eq!(store.import_bookmarks(&[page("a"), folder("Work", vec![page("b"), page("c")])], now()), 1);
+        let titles: Vec<_> = pinned(&store).into_iter().map(|id| store.item(id).unwrap().display_title()).collect();
+        assert_eq!(titles, ["a", "b", "c"]);
+        // Favorites is open, Work isn't.
+        assert_eq!(store.rows(list).iter().map(|row| row.depth).collect::<Vec<_>>(), [0, 1, 1]);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 pub mod actions;
 pub mod archive;
+pub mod bookmarks;
 pub mod close_successor;
 pub mod downloads;
 pub mod emoji;

@@ -342,6 +342,16 @@ fn french(text: &str) -> Option<&'static str> {
         "Off, they go where new tabs go." => "Sinon, ils vont avec les nouveaux onglets.",
         "Archive unused tabs" => "Archiver les onglets inutilisés",
         "Only in Today. Pinned tabs and favorites stay." => "Seulement dans Aujourd'hui. Les onglets épinglés et les favoris restent.",
+        "Import bookmarks" => "Importer des favoris",
+        "Into a Favorites folder, in this space's pinned tabs. For Firefox and others, export them to an HTML file first." => {
+            "Dans un dossier Favoris, parmi les onglets épinglés de cet espace. Pour Firefox et les autres, exportez-les d'abord dans un fichier HTML."
+        }
+        "From a File…" => "Depuis un fichier…",
+        "Favorites" => "Favoris",
+        "No bookmarks could be read from this file" => "Impossible de lire des favoris dans ce fichier",
+        "No new bookmark to import" => "Aucun nouveau favori à importer",
+        "1 bookmark imported" => "1 favori importé",
+        "{} bookmarks imported" => "{} favoris importés",
         "12 hours" => "12 heures",
         "24 hours" => "24 heures",
         "7 days" => "7 jours",
@@ -402,7 +412,7 @@ mod tests {
 
     #[test]
     fn gaps_survive_the_translation() {
-        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Sign in to {}", "Sign in to the proxy {}", "Colors of {}", "{} pages, kept on this computer."] {
+        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Sign in to {}", "Sign in to the proxy {}", "Colors of {}", "{} pages, kept on this computer.", "{} bookmarks imported"] {
             let french = french(text).unwrap();
             assert_eq!(french.matches("{}").count(), 1, "{text}");
             assert_eq!(french.contains("{what}"), text.contains("{what}"), "{text}");

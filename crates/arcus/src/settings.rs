@@ -1,7 +1,11 @@
 //! `arcus::settings`: a tab like the others, with this drawn where its page would be.
 
+use std::{fs, path::PathBuf, sync::LazyLock};
+
 use arcus_core::{
-    Id, Timestamp, actions, emoji,
+    Id, Timestamp, actions,
+    bookmarks::{self, Source},
+    emoji,
     internal::{InternalPage, SettingsPage},
     language::{Language, t, t_with},
     model::Space,
@@ -11,7 +15,7 @@ use arcus_core::{
     store::Placement,
     theme::SpaceTheme,
 };
-use gpui::{AnyElement, ClickEvent, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions, SharedString, Stateful, Window, div, prelude::*, px};
 
 use crate::{
     browser::{Browser, is_dark},
@@ -24,6 +28,9 @@ use crate::{
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
+
+/// Looked for once, when the settings are first shown.
+static OTHER_BROWSERS: LazyLock<Vec<Source>> = LazyLock::new(bookmarks::sources);
 
 impl Browser {
     /// The page of Arcus's own in front.
@@ -121,6 +128,32 @@ impl Browser {
         cx.focus_view(&self.space_field, window);
     }
 
+    // Bookmarks
+
+    fn import_bookmarks(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let read: Vec<_> = files.iter().filter_map(|file| bookmarks::read(&String::from_utf8_lossy(&fs::read(file).ok()?))).collect();
+        if read.is_empty() {
+            self.show_toast(t("No bookmarks could be read from this file"), cx);
+            return;
+        }
+        let said = match self.store.import_bookmarks(&read.concat(), Timestamp::now()) {
+            0 => t("No new bookmark to import").to_owned(),
+            1 => t("1 bookmark imported").to_owned(),
+            count => t_with("{} bookmarks imported", &count.to_string()),
+        };
+        self.changed(window, cx);
+        self.show_toast(said, cx);
+    }
+
+    fn pick_bookmarks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(files) = chosen.await.ok().and_then(Result::ok).flatten() else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.import_bookmarks(&files, window, cx));
+        })
+        .detach();
+    }
+
     // Drawing
 
     pub fn render_settings(&self, page: SettingsPage, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -209,6 +242,11 @@ impl Browser {
             (Some(180 * DAY), "180 days"),
             (None, "Never"),
         ];
+        let browsers: Vec<_> = OTHER_BROWSERS
+            .iter()
+            .map(|source| self.text_button(source.name, source.name, cx, move |this, window, cx| this.import_bookmarks(&source.files, window, cx)))
+            .collect();
+        let from_file = self.text_button("bookmarks-file", "From a File…", cx, |this, window, cx| this.pick_bookmarks(window, cx));
         div()
             .child(setting(
                 look,
@@ -248,6 +286,12 @@ impl Browser {
                 self.choices("archive", settings.auto_archive_seconds(), &times, cx, |this, time, window, cx| {
                     this.change_settings(Change::AutoArchive(time), window, cx)
                 }),
+            ))
+            .child(setting(
+                look,
+                "Import bookmarks",
+                "Into a Favorites folder, in this space's pinned tabs. For Firefox and others, export them to an HTML file first.",
+                div().flex().flex_wrap().justify_end().gap(px(6.)).children(browsers).child(from_file),
             ))
     }
 

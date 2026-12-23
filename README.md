@@ -23,6 +23,7 @@ It is an early version. Expect bugs, and don't make it your main browser yet.
 - Copy or save an image with a right click
 - A list of your downloads, to follow, pause, cancel or open them
 - Your history by day, with a search
+- Bookmarks imported from Chrome, Chromium, Brave, Edge and Vivaldi, or from the HTML file any browser can export
 - GNOME Keyring support on Linux, to keep the key that encrypts your cookies
 - Settings in a tab of their own: light or dark, search engine, language, and each space's name, emoji and colors.
   Type `arcus::settings` in the command bar
@@ -164,7 +165,7 @@ The rest are in `arcus::settings/shortcuts`.
 ## What's missing
 
 - Chrome extensions, ad blocking, and Widevine, so no Netflix or Spotify
-- Split view, importing from other browsers, sync, changing the shortcuts
+- Split view, importing history and passwords from other browsers, sync, changing the shortcuts
 - The browser's own "Sign in with Google" dialog (FedCM). It is off, and sites use their popup
 - On Windows: Chromium's sandbox, an icon, and being offered as the default browser
 
