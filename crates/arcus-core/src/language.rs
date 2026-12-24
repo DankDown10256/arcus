@@ -384,6 +384,7 @@ fn french(text: &str) -> Option<&'static str> {
         "Choose where your traffic goes" => "Choisir par où passe votre connexion",
         "Control pages like the developer tools do" => "Contrôler les pages comme les outils de développement",
         "Record what is on a page" => "Enregistrer le contenu d'une page",
+        "Use Chromium's permission \"{}\"" => "Utiliser l'autorisation « {} » de Chromium",
         "It asks for nothing special" => "Aucune autorisation particulière",
         "This extension couldn't be read" => "Impossible de lire cette extension",
         "The store sent another extension than this one" => "Le store a envoyé une autre extension que celle-ci",
@@ -553,7 +554,7 @@ mod tests {
 
     #[test]
     fn gaps_survive_the_translation() {
-        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Sign in to {}", "Sign in to the proxy {}", "Colors of {}", "{} pages, kept on this computer.", "{} bookmarks imported", "Read and change what is on {}", "Add {}?", "Remove {}?", "{} is ready", "Save the password of {} on {what}?", "Update the password of {} on {what}?", "{} passwords imported."] {
+        for text in ["Search {}", "Move to {}", "Delete {}?", "{} matches", "{} wants to {what}", "Sign in to {}", "Sign in to the proxy {}", "Colors of {}", "{} pages, kept on this computer.", "{} bookmarks imported", "Read and change what is on {}", "Use Chromium's permission \"{}\"", "Add {}?", "Remove {}?", "{} is ready", "Save the password of {} on {what}?", "Update the password of {} on {what}?", "{} passwords imported."] {
             let french = french(text).unwrap();
             assert_eq!(french.matches("{}").count(), 1, "{text}");
             assert_eq!(french.contains("{what}"), text.contains("{what}"), "{text}");
