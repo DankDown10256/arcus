@@ -110,6 +110,16 @@ pub fn same_site(saved: &str, page: &str) -> bool {
     closeness(saved, page).is_some()
 }
 
+/// Two subdomains beside each other, like a.example.com and b.example.com. Each can have an account of its own.
+fn siblings(saved: &str, page: &str) -> bool {
+    let host = |site: &str| {
+        let url = Url::parse(site).ok()?;
+        url.host_str().map(|host| host.strip_prefix("www.").unwrap_or(host).to_owned())
+    };
+    let (Some(saved), Some(page)) = (host(saved), host(page)) else { return false };
+    saved != page && !saved.ends_with(&format!(".{page}")) && !page.ends_with(&format!(".{saved}"))
+}
+
 impl Passwords {
     pub fn empty(key: FileKey) -> Self {
         Passwords { key, items: Vec::new(), dirty: false }
@@ -161,7 +171,7 @@ impl Passwords {
 
     /// The one that a login on this page would be about: on its own host first.
     fn about(&self, page: &str, username: &str) -> Option<&Login> {
-        self.matching(page).into_iter().find(|login| login.username == username)
+        self.matching(page).into_iter().find(|login| login.username == username && !siblings(&login.site, page))
     }
 
     pub fn know(&self, page: &str, username: &str, password: &str) -> Known {
@@ -361,6 +371,17 @@ mod tests {
         assert_eq!(passwords.know("https://example.com", "eve", "1"), Known::New);
         passwords.keep("https://login.example.com", "ada", "2");
         assert_eq!((passwords.len(), passwords.items[0].password.as_str()), (1, "2"));
+    }
+
+    #[test]
+    fn a_login_of_another_subdomain_isnt_changed() {
+        let mut passwords = with(&[("https://a.example.com", "ada", "1")]);
+        assert_eq!(passwords.know("https://b.example.com", "ada", "2"), Known::New);
+        passwords.keep("https://b.example.com", "ada", "2");
+        assert_eq!(passwords.len(), 2);
+        assert_eq!(passwords.know("https://a.example.com", "ada", "1"), Known::Same);
+        assert_eq!(passwords.know("https://b.example.com", "ada", "3"), Known::OtherPassword);
+        assert_eq!(passwords.know("https://www.a.example.com", "ada", "3"), Known::OtherPassword);
     }
 
     #[test]
