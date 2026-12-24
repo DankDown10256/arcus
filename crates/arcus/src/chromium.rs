@@ -81,6 +81,10 @@ pub enum PageEvent {
     Menu(PageMenu),
     /// What `Page::copy_image` asked for. None when Chromium couldn't read it.
     Image(Option<CopiedImage>),
+    /// The page copied something by itself, such as with a "Copy" button. An image is a data: address, for
+    /// `Page::copy_image`.
+    TextCopied(String),
+    ImageCopied(String),
     Cursor(CursorStyle),
     Fullscreen(bool),
     /// It started playing sound, or has been silent for two seconds. A muted page still counts as playing.
@@ -1141,6 +1145,8 @@ wrap_urlrequest_client! {
 const LOGIN_FIELDS: &str = include_str!("login_fields.js");
 static LOGIN_SCRIPT: LazyLock<String> = LazyLock::new(|| format!("((tell) => {{\n{LOGIN_FIELDS}{}\n}})", include_str!("login.js")));
 const LOGIN_MESSAGE: &str = "arcus-login";
+const COPY_SCRIPT: &str = concat!("((tell) => {\n", include_str!("copy.js"), "\n})");
+const COPY_MESSAGE: &str = "arcus-copy";
 
 /// Runs a script in a page's own process. What it gives, or why it failed.
 fn run_script(context: &V8Context, script: &str) -> Result<Option<V8Value>, String> {
@@ -1152,22 +1158,34 @@ fn run_script(context: &V8Context, script: &str) -> Result<Option<V8Value>, Stri
     Ok(result)
 }
 
-// What `login.js` calls to tell something. A page that got hold of it could only make Arcus offer the page's own
-// passwords, or offer to save one: `on_process_message_received` finds out by itself which site speaks.
+/// Runs a script that is a function, and gives it one to call with texts. They arrive in `on_process_message_received`.
+fn run_teller(context: &V8Context, script: &str, message: &'static str) -> Result<(), String> {
+    if let Some(function) = run_script(context, script)? {
+        let teller = v8_value_create_function(Some(&CefString::from("tell")), Some(&mut Teller::new(message)));
+        function.execute_function(None, Some(&[teller]));
+    }
+    Ok(())
+}
+
+// What `login.js` and `copy.js` call to tell something. A page that got hold of it could only make Arcus offer the
+// page's own passwords, offer to save one, or copy, which Chromium lets the page in front do anyway.
+// `on_process_message_received` finds out by itself which site speaks.
 wrap_v8_handler! {
-    struct LoginTeller;
+    struct Teller {
+        message: &'static str,
+    }
 
     impl V8Handler {
         fn execute(&self, _name: Option<&CefString>, _object: Option<&mut V8Value>, arguments: Option<&[Option<V8Value>]>, _retval: Option<&mut Option<V8Value>>, _exception: Option<&mut CefString>) -> i32 {
-            let Some(Some(told)) = arguments.and_then(|arguments| arguments.first()) else { return 1 };
-            if told.is_string() == 0 {
-                return 1;
-            }
+            let told: Option<Vec<_>> = arguments.unwrap_or_default().iter().map(|told| told.as_ref().filter(|told| told.is_string() != 0)).collect();
+            let Some(told) = told else { return 1 };
             let frame = v8_context_get_current_context().and_then(|context| context.frame());
-            let message = process_message_create(Some(&CefString::from(LOGIN_MESSAGE)));
+            let message = process_message_create(Some(&CefString::from(self.message)));
             if let (Some(frame), Some(mut message)) = (frame, message) {
                 if let Some(list) = message.argument_list() {
-                    list.set_string(0, Some(&CefString::from(&told.string_value())));
+                    for (at, told) in told.into_iter().enumerate() {
+                        list.set_string(at, Some(&CefString::from(&told.string_value())));
+                    }
                 }
                 frame.send_process_message(ProcessId::BROWSER, Some(&mut message));
             }
@@ -1186,13 +1204,14 @@ wrap_render_process_handler! {
             if let Err(why) = run_script(context, &STORE_SCRIPT) {
                 eprintln!("the web store can't be made to ask Arcus: {why}");
             }
-            match run_script(context, &LOGIN_SCRIPT) {
-                Ok(Some(watch)) => {
-                    let teller = v8_value_create_function(Some(&CefString::from("tell")), Some(&mut LoginTeller::new()));
-                    watch.execute_function(None, Some(&[teller]));
-                }
-                Ok(None) => {}
-                Err(why) => eprintln!("login fields can't be found: {why}"),
+            if let Err(why) = run_teller(context, &LOGIN_SCRIPT, LOGIN_MESSAGE) {
+                eprintln!("login fields can't be found: {why}");
+            }
+            // On Windows, Chromium reaches the system's clipboard by itself.
+            if cfg!(target_os = "linux")
+                && let Err(why) = run_teller(context, COPY_SCRIPT, COPY_MESSAGE)
+            {
+                eprintln!("what pages copy can't be found: {why}");
             }
         }
     }
@@ -1229,12 +1248,23 @@ wrap_client! {
     impl Client {
         fn on_process_message_received(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _source_process: ProcessId, message: Option<&mut ProcessMessage>) -> i32 {
             let (Some(frame), Some(message)) = (frame, message) else { return 0 };
-            if owned(&message.name()) != LOGIN_MESSAGE {
-                return 0;
-            }
-            if let Some(report) = message.argument_list().and_then(|list| LoginReport::parse(&owned(&list.string(0)))) {
-                let frame = LoginFrame { name: owned(&frame.identifier()), url: owned(&frame.url()), is_main: frame.is_main() != 0 };
-                self.page.send(PageEvent::Login(frame, report));
+            let Some(told) = message.argument_list() else { return 0 };
+            match owned(&message.name()).as_str() {
+                LOGIN_MESSAGE => {
+                    if let Some(report) = LoginReport::parse(&owned(&told.string(0))) {
+                        let frame = LoginFrame { name: owned(&frame.identifier()), url: owned(&frame.url()), is_main: frame.is_main() != 0 };
+                        self.page.send(PageEvent::Login(frame, report));
+                    }
+                }
+                COPY_MESSAGE => {
+                    let what = owned(&told.string(1));
+                    match owned(&told.string(0)).as_str() {
+                        "text" => self.page.send(PageEvent::TextCopied(what)),
+                        "image" if what.starts_with("data:image/png;base64,") => self.page.send(PageEvent::ImageCopied(what)),
+                        _ => {}
+                    }
+                }
+                _ => return 0,
             }
             1
         }

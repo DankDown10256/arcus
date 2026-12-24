@@ -793,6 +793,17 @@ impl Browser {
                 }
             }
             PageEvent::Image(image) => self.keep_image(image, cx),
+            // No message for text: the page says so itself.
+            PageEvent::TextCopied(text) => {
+                if is_selected {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            PageEvent::ImageCopied(url) => {
+                if is_selected {
+                    loaded.page.copy_image(&url);
+                }
+            }
             PageEvent::Cursor(cursor) => {
                 if is_selected {
                     self.page_view.update(cx, |view, cx| {
