@@ -7,6 +7,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use ring::signature::{ECDSA_P256_SHA256_ASN1, RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, UnparsedPublicKey, VerificationAlgorithm};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -20,6 +21,8 @@ const FOLDER: &str = "Extensions";
 /// Kept by the store for its own checks. Chromium refuses it in a folder it didn't install itself.
 const STORE_FILES: &str = "_metadata";
 const MOST_SITES_NAMED: usize = 3;
+/// The part of a package's header that is signed together with the zip.
+const SIGNED_HEADER: u64 = 10_000;
 /// Permissions that reach nothing of the person's by themselves.
 const QUIET: [&str; 10] =
     ["activeTab", "alarms", "contextMenus", "declarativeContent", "idle", "offscreen", "scripting", "sidePanel", "storage", "unlimitedStorage"];
@@ -130,7 +133,7 @@ pub fn package_url(id: &str, chromium: &str) -> String {
 
 // The package: "Cr24", the format's version, the length of a header, the header, then a zip.
 
-/// The zip, and the public key that gives the extension its id.
+/// The zip, and the public key that gives the extension its id. Only when that key signed all of it.
 fn open_package<'a>(package: &'a [u8], id: &str) -> Result<(&'a [u8], &'a [u8]), Refusal> {
     let number = |at: usize| Some(u32::from_le_bytes(package.get(at..at + 4)?.try_into().ok()?));
     if !package.starts_with(b"Cr24") || number(4) != Some(3) {
@@ -141,9 +144,48 @@ fn open_package<'a>(package: &'a [u8], id: &str) -> Result<(&'a [u8], &'a [u8]),
     // Signatures, by RSA (2) or by elliptic curve (3), each with its key first. The store adds its own to the
     // author's, and only the author's gives the id.
     let proofs = fields(header).ok_or(Refusal::Unreadable)?;
-    let keys = proofs.iter().filter(|(field, _)| matches!(field, 2 | 3)).filter_map(|(_, proof)| fields(proof)?.into_iter().find(|(field, _)| *field == 1));
-    let key = keys.map(|(_, key)| key).find(|key| id_of(key) == id).ok_or(Refusal::Another)?;
-    Ok((zip, key))
+    let piece = |pieces: &[(u64, &'a [u8])], wanted: u64| pieces.iter().find(|(field, _)| *field == wanted).map(|(_, bytes)| *bytes);
+    let (kind, proof, key) = proofs
+        .iter()
+        .filter(|(field, _)| matches!(field, 2 | 3))
+        .filter_map(|(kind, proof)| {
+            let proof = fields(proof)?;
+            let key = piece(&proof, 1)?;
+            Some((*kind, proof, key))
+        })
+        .find(|(_, _, key)| id_of(key) == id)
+        .ok_or(Refusal::Another)?;
+    let (signature, about) = piece(&proof, 2).zip(piece(&proofs, SIGNED_HEADER)).ok_or(Refusal::Unreadable)?;
+    let signed = [b"CRX3 SignedData\0", &(about.len() as u32).to_le_bytes()[..], about, zip].concat();
+    if is_signed(kind == 2, key, &signed, signature) { Ok((zip, key)) } else { Err(Refusal::Unreadable) }
+}
+
+fn is_signed(by_rsa: bool, key: &[u8], signed: &[u8], signature: &[u8]) -> bool {
+    // Extensions from the store's first years still have keys of 1024 bits, and Chromium takes them.
+    let algorithm: &dyn VerificationAlgorithm = if by_rsa { &RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY } else { &ECDSA_P256_SHA256_ASN1 };
+    bare_key(key).is_some_and(|key| UnparsedPublicKey::new(algorithm, key).verify(signed, signature).is_ok())
+}
+
+/// A key comes wrapped with the name of its kind (SubjectPublicKeyInfo). This is the key alone.
+fn bare_key(wrapped: &[u8]) -> Option<&[u8]> {
+    let (whole, _) = der(wrapped, 0x30)?;
+    let (_, rest) = der(whole, 0x30)?;
+    // The first byte tells how many bits of the last one are unused.
+    der(rest, 0x03)?.0.strip_prefix(&[0])
+}
+
+/// What a DER element of this kind holds, and what follows it.
+fn der(bytes: &[u8], kind: u8) -> Option<(&[u8], &[u8])> {
+    let (&short, rest) = bytes.strip_prefix(&[kind])?.split_first()?;
+    let (length, rest) = match short {
+        0..=0x7F => (usize::from(short), rest),
+        0x81 | 0x82 => {
+            let (length, rest) = rest.split_at_checked(usize::from(short & 3))?;
+            (length.iter().fold(0, |length, &byte| length << 8 | usize::from(byte)), rest)
+        }
+        _ => return None,
+    };
+    rest.split_at_checked(length)
 }
 
 /// The pieces of a protocol buffer that have a length, with their numbers. None if it isn't one.
@@ -463,9 +505,26 @@ impl StoreRequest {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::{io::Write, sync::LazyLock};
+
+    use ring::{
+        rand::SystemRandom,
+        signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair},
+    };
 
     use super::*;
+
+    static AUTHOR: LazyLock<EcdsaKeyPair> = LazyLock::new(|| {
+        let random = SystemRandom::new();
+        let pair = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &random).unwrap();
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pair.as_ref(), &random).unwrap()
+    });
+
+    fn author() -> Vec<u8> {
+        // The name of the P-256 curve.
+        let kind = STANDARD.decode("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgA=").unwrap();
+        [&kind, AUTHOR.public_key().as_ref()].concat()
+    }
 
     struct Folder(PathBuf);
 
@@ -495,9 +554,18 @@ mod tests {
         }
         let zip = zip.finish().unwrap().into_inner();
         // The store's own signature comes first.
-        let header = [piece(2, &piece(1, b"the store")), piece(2, &[piece(1, b"the author"), piece(2, b"signed")].concat())].concat();
+        let about = piece(1, b"the id");
+        let signed = [b"CRX3 SignedData\0", &(about.len() as u32).to_le_bytes()[..], &about, &zip].concat();
+        let signature = AUTHOR.sign(&SystemRandom::new(), &signed).unwrap();
+        let proof = [piece(1, &author()), piece(2, signature.as_ref())].concat();
+        // `piece` writes lengths and tags of one byte. The proof's length and field 10000 take more.
+        let header = [piece(2, &piece(1, b"the store")), vec![3 << 3 | 2, proof.len() as u8, 1], proof, vec![0x82, 0xF1, 0x04, about.len() as u8], about].concat();
         [b"Cr24", &3u32.to_le_bytes()[..], &(header.len() as u32).to_le_bytes(), &header, &zip].concat()
     }
+
+    /// Made with OpenSSL, for the text "arcus".
+    const RSA_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqga8CPmdXW0TalSXRb73Xv7ln9OQLlg+ln/3aU/e8Z3HGgAopf5ONa1AFu1eU7gz7bp1Zkovhyhahv3RFz3jby3JxFNevcxDbpTkp8yCC2IdxZmiJ0DXsUs0B7X/brCNMe3luVU0Ohyjnnykj3qf2l89wYAuRn1dHedi8DzP2MvkZIn0T9nJ2Zn+5Iyzh7F7457OYs2eTJG1WC3bAy8DTlEic0B+M6hwJVEN4vUWKJldtNIvLa8W9fzfJ55Kg6V+ps3pHnRLTcstMhHAxMfSmtYJM52XsPggHc//vhR+bw7+he9XDRebHAzR5EXq0FGfaDau7IJ8mejFF/L1YpHZlwIDAQAB";
+    const RSA_SIGNATURE: &str = "YwSbw2lvtrclaa4Nz1spyVSIRSr7Oia5UkwLwuhsCiqrfmYQjvBqHEwXuEW8Pw7GEIcVprJjg8ATN5owZxLF3ed41oqCZw7vR7Hx1unvo7JkGcwqHfXrAWmdXvF4Teznp8obgFrKwXEq7tkDcT/VJ4e/61K6SIJ6xY6ZnaR0ovI/fFJemrFuQf2jtiuCWMxk9c6WUtuLjoQAmQoAbXPkKecuY/I5qI9lxVUcgHKUQV7aw+ZQLiN59XQUzFNKmAXkq6KrjWkIIuVDh+kJf+9odpyZmZ4MBEhAdgItH3ACSw8hT7j4epF4bYdSXOWDQYHk7LSj6UFoY1Z4iiyAJZCrrQ==";
 
     const MANIFEST: &str = r#"{
         "manifest_version": 3, "name": "__MSG_title__", "version": "1.2", "default_locale": "en",
@@ -506,7 +574,7 @@ mod tests {
     }"#;
 
     fn id() -> String {
-        id_of(b"the author")
+        id_of(&author())
     }
 
     #[test]
@@ -524,7 +592,7 @@ mod tests {
         assert!(extensions.needs_restart());
         let place = extensions.folders().remove(0);
         let manifest: Value = serde_json::from_slice(&fs::read(place.join("manifest.json")).unwrap()).unwrap();
-        assert_eq!(manifest["key"], STANDARD.encode("the author"));
+        assert_eq!(manifest["key"], STANDARD.encode(author()));
 
         extensions.set_enabled(&id(), false);
         assert!(extensions.folders().is_empty() && !extensions.needs_restart());
@@ -533,6 +601,29 @@ mod tests {
         extensions.remove(&id());
         extensions.tidy();
         assert!(!place.exists());
+    }
+
+    #[test]
+    fn a_changed_package_is_refused() {
+        let good = package(&[("manifest.json", MANIFEST)]);
+        assert!(open_package(&good, &id()).is_ok());
+        // One in the signature or the signed header, and one in the zip.
+        let header = 12 + u32::from_le_bytes(good[8..12].try_into().unwrap()) as usize;
+        for at in [header - 1, header + 40, good.len() - 1] {
+            let mut changed = good.clone();
+            changed[at] ^= 1;
+            assert_eq!(open_package(&changed, &id()), Err(Refusal::Unreadable), "{at}");
+        }
+        assert_eq!(open_package(&[&good[..], b"more"].concat(), &id()), Err(Refusal::Unreadable));
+    }
+
+    #[test]
+    fn signatures_by_rsa() {
+        let [key, signature] = [RSA_KEY, RSA_SIGNATURE].map(|text| STANDARD.decode(text).unwrap());
+        assert!(is_signed(true, &key, b"arcus", &signature));
+        assert!(!is_signed(true, &key, b"arcuS", &signature));
+        assert!(!is_signed(false, &key, b"arcus", &signature));
+        assert!(!is_signed(true, &key[..40], b"arcus", &signature));
     }
 
     #[test]
