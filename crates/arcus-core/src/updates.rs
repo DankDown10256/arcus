@@ -16,6 +16,8 @@ use sha2::{Digest, Sha256};
 pub const LATEST: &str = "https://api.github.com/repos/DankDown10256/arcus/releases/latest";
 /// For people to download it themselves.
 pub const PAGE: &str = "https://github.com/DankDown10256/arcus/releases/latest";
+/// Where the files of a release have to come from.
+const DOWNLOADS: &str = "https://github.com/DankDown10256/arcus/releases/download/";
 /// Makes Arcus take itself for another version, to try an update.
 pub const PRETEND: &str = "ARCUS_VERSION";
 
@@ -59,6 +61,11 @@ pub struct Release {
     pub package: Option<Package>,
 }
 
+/// GitHub takes the names in an address in any case.
+fn is_ours(url: &str) -> bool {
+    url.get(..DOWNLOADS.len()).is_some_and(|start| start.eq_ignore_ascii_case(DOWNLOADS))
+}
+
 fn package_name() -> String {
     if cfg!(windows) { "Arcus-Setup.exe".to_owned() } else { format!("arcus-linux-{}.tar.xz", env::consts::ARCH) }
 }
@@ -88,7 +95,7 @@ fn newer_for(answer: &[u8], current: Version, name: &str) -> Option<Release> {
     let package = answer.assets.into_iter().find(|asset| asset.name == name).and_then(|asset| {
         let sha256 = asset.digest?.strip_prefix("sha256:")?.to_ascii_lowercase();
         let url = asset.browser_download_url;
-        url.starts_with("https://github.com/").then_some(Package { name: asset.name, url, size: asset.size, sha256 })
+        is_ours(&url).then_some(Package { name: asset.name, url, size: asset.size, sha256 })
     });
     Some(Release { version, package })
 }
@@ -421,9 +428,17 @@ mod tests {
 
     #[test]
     fn a_file_from_elsewhere_or_for_another_system_isnt_taken() {
-        let elsewhere = newer_for(&answer("v1.5.0", "https://example.com/Arcus-Setup.exe"), version("1.4.1"), NAME).unwrap();
-        assert_eq!(elsewhere.package, None);
-        let other = newer_for(&answer("v1.5.0", "https://github.com/a"), version("1.4.1"), "arcus-linux-riscv64.tar.xz").unwrap();
+        for url in [
+            "https://example.com/Arcus-Setup.exe",
+            "https://github.com/someone/arcus/releases/download/v1.5.0/Arcus-Setup.exe",
+            "https://github.com/DankDown10256/arcus-other/releases/download/v1.5.0/Arcus-Setup.exe",
+            "http://github.com/DankDown10256/arcus/releases/download/v1.5.0/Arcus-Setup.exe",
+        ] {
+            assert_eq!(newer_for(&answer("v1.5.0", url), version("1.4.1"), NAME).unwrap().package, None, "{url}");
+        }
+        let lowercase = "https://github.com/dankdown10256/arcus/releases/download/v1.5.0/Arcus-Setup.exe";
+        assert!(newer_for(&answer("v1.5.0", lowercase), version("1.4.1"), NAME).unwrap().package.is_some());
+        let other = newer_for(&answer("v1.5.0", lowercase), version("1.4.1"), "arcus-linux-riscv64.tar.xz").unwrap();
         assert_eq!(other.package, None);
     }
 
