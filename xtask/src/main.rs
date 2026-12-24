@@ -9,6 +9,8 @@ use std::{
     process::{Command, ExitCode},
 };
 
+#[cfg(target_os = "linux")]
+mod android;
 mod chromium;
 mod icon;
 #[cfg(target_os = "linux")]
@@ -30,7 +32,9 @@ cargo xtask install             Build Arcus, downloading Chromium if needed, and
 cargo xtask uninstall           Remove it. Tabs and settings stay
 cargo xtask chromium            Only download Chromium, for cargo run
 cargo xtask linux archive       On Linux, make target/arcus-linux-<arch>.tar.xz, which runs without installing
-cargo xtask windows installer   From Linux, make target/Arcus-Setup.exe, which installs Arcus on Windows";
+cargo xtask windows installer   From Linux, make target/Arcus-Setup.exe, which installs Arcus on Windows
+cargo xtask android apk         From Linux, make target/arcus-android-arm64.apk, for a phone
+cargo xtask android emulator    The same for Android's emulator, target/arcus-android-x86_64.apk";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -41,6 +45,8 @@ fn main() -> ExitCode {
         ["chromium"] => chromium::prepare(chromium::native_target()).map(|folder| println!("Chromium is ready. Use CEF_PATH={}", folder.display())),
         ["linux", "archive"] => linux_archive(),
         ["windows", "installer"] => windows_installer(),
+        ["android", "apk"] => android_apk(false),
+        ["android", "emulator"] => android_apk(true),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;
@@ -78,6 +84,16 @@ fn windows_installer() -> Result {
 #[cfg(not(target_os = "linux"))]
 fn windows_installer() -> Result {
     Err("the installer is made from Linux. Here, use cargo xtask install.".into())
+}
+
+#[cfg(target_os = "linux")]
+fn android_apk(for_emulator: bool) -> Result {
+    android::make(workspace()?, for_emulator)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn android_apk(_: bool) -> Result {
+    Err("the Android app is made from Linux".into())
 }
 
 fn workspace() -> Result<&'static Path> {

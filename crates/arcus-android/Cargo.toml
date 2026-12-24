@@ -1,0 +1,17 @@
+[package]
+name = "arcus-android"
+description = "Arcus for Android: its interface in Rust, on the system's own Chromium"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+arcus-core.workspace = true
+jni = "0.21"
+serde.workspace = true

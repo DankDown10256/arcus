@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Linux archive and the Windows installer, then publishes them as a GitHub release.
+# Builds the Android app, the Linux archive and the Windows installer, then publishes them as a GitHub release.
 #
 #   bash build_release.sh            Publish the version in Cargo.toml
 #   bash build_release.sh --draft    Same, as a draft to check on GitHub first
@@ -38,9 +38,11 @@ if grep --quiet --line-regexp --fixed-strings "$tag" <<<"$releases"; then
 fi
 
 echo "Building Arcus $version from $(git branch --show-current) ($(git rev-parse --short HEAD))"
+cargo xtask android apk
 cargo xtask linux archive
 cargo xtask windows installer
 
+android="target/arcus-android-arm64.apk"
 archive="target/arcus-linux-$(uname -m).tar.xz"
 setup="target/Arcus-Setup.exe"
 [[ "$(git rev-parse HEAD)" == "$commit" && -z "$(git status --porcelain)" ]] || fail "the code changed during the build. Start again"
@@ -49,14 +51,16 @@ setup="target/Arcus-Setup.exe"
 glibc=$(objdump -T target/release/arcus | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)
 notes="**Windows** (10 or 11, 64-bit): download \`Arcus-Setup.exe\` and open it. It isn't signed, so Windows shows a warning: choose \"More info\", then \"Run anyway\".
 
-**Linux** ($(uname -m), glibc ${glibc#GLIBC_} or later): download \`$(basename "$archive")\`, unpack it and run \`arcus/arcus\`. The README explains how to add it to your applications menu. If your system is older, build Arcus from source."
+**Linux** ($(uname -m), glibc ${glibc#GLIBC_} or later): download \`$(basename "$archive")\`, unpack it and run \`arcus/arcus\`. The README explains how to add it to your applications menu. If your system is older, build Arcus from source.
+
+**Android** (11 or later, arm64), a first version: download \`$(basename "$android")\` on your phone and open it. Android asks you to allow apps from this source."
 
 echo
-ls -lh "$archive" "$setup"
+ls -lh "$archive" "$setup" "$android"
 echo
 read -r -p "Publish $tag on GitHub with these files? [y/N] ${*:+(options: $*) }" answer
 [[ "$answer" == [yY] ]] || fail "nothing was published. The files are in target"
 
 [[ -n "$tagged" ]] || git tag --annotate "$tag" --message "Arcus $tag" "$commit"
 git push origin "refs/tags/$tag"
-gh release create "$tag" "$archive" "$setup" --verify-tag --title "Arcus $version" --notes "$notes" --generate-notes "$@"
+gh release create "$tag" "$archive" "$setup" "$android" --verify-tag --title "Arcus $version" --notes "$notes" --generate-notes "$@"

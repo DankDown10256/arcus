@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/arcus", "crates/arcus-core", "xtask"]
+members = ["crates/arcus", "crates/arcus-android", "crates/arcus-core", "xtask"]
 default-members = ["crates/arcus", "crates/arcus-core"]
 
 [workspace.package]
-version = "1.7.3"
+version = "1.8.0"
 edition = "2024"
 # GPUI's own minimum: it uses `cfg_select!`.
 rust-version = "1.95"

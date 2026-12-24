@@ -279,6 +279,13 @@ fn french(text: &str) -> Option<&'static str> {
         "Open" => "Ouvrir",
         "Delete" => "Supprimer",
         "Open this {} link in another app?" => "Ouvrir ce lien {} dans une autre application ?",
+
+        // On a phone
+        "Share" => "Partager",
+        "Not secure" => "Non sécurisé",
+        "No app opens this link" => "Aucune application n'ouvre ce lien",
+        "This file can't be downloaded here yet" => "Ce fichier ne peut pas encore être téléchargé ici",
+        "The connection to {} isn't secure. The page was stopped." => "La connexion à {} n'est pas sécurisée. La page a été arrêtée.",
         "Delete {}?" => "Supprimer {} ?",
         "Its tabs go to the archive. Its folders are removed." => "Ses onglets vont dans l'archive. Ses dossiers sont supprimés.",
         "Stop asking for GNOME Keyring?" => "Ne plus demander GNOME Keyring ?",

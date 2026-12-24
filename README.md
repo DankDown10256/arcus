@@ -11,6 +11,8 @@ drawn with [GPUI](https://www.gpui.rs) and the pages are rendered by Chromium.
 It is a young browser, and it has been used more on Linux than on Windows. If something breaks, please
 [open an issue](https://github.com/dankdown10256/arcus/issues).
 
+There is also a first version [for Android](#on-android), with less in it.
+
 ## What it does
 
 - Spaces, each with its own theme, and separate cookies if you give them different profiles
@@ -39,7 +41,9 @@ It is a young browser, and it has been used more on Linux than on Windows. If so
 
 ### Ready-made
 
-Both are on the [releases page](https://github.com/dankdown10256/arcus/releases).
+They are on the [releases page](https://github.com/dankdown10256/arcus/releases).
+
+On Android 11 or later, open `arcus-android-arm64.apk` on your phone and allow apps from this source when Android asks.
 
 On Windows, open `Arcus-Setup.exe`. It isn't signed, so Windows shows a warning: choose "More info", then "Run
 anyway".
@@ -129,6 +133,24 @@ The first time, it also downloads Chromium for Windows, Microsoft's Windows SDK 
 
 Arcus itself doesn't run in Wine, so try the installer on a real Windows.
 
+### Make the Android app from Linux
+
+```sh
+cargo xtask android apk
+```
+
+This makes `target/arcus-android-arm64.apk`. You need Rust's Android target, a JDK (17 or later) and Android's tools.
+They are looked for in `~/.local/share/arcus-android`, in `jdk` and `sdk`, unless `JAVA_HOME` and `ANDROID_HOME` say
+otherwise. With [Android's command line tools](https://developer.android.com/studio#command-line-tools-only):
+
+```sh
+rustup target add aarch64-linux-android
+sdkmanager --sdk_root="$HOME/.local/share/arcus-android/sdk" "platforms;android-36" "build-tools;36.1.0" "ndk;30.0.16248370"
+```
+
+The first time, it makes the key that signs the app, `~/.local/share/arcus-android/signing-key.p12`. Keep a copy of it
+and don't share it: Android only installs an update signed with the same key.
+
 ### Publish a release
 
 Change the version in `Cargo.toml`, commit and push, then:
@@ -137,8 +159,8 @@ Change the version in `Cargo.toml`, commit and push, then:
 bash build_release.sh
 ```
 
-It builds the Linux archive and the Windows installer, asks before publishing, and puts both in a GitHub release
-with [gh](https://cli.github.com). Add `--draft` to check it on GitHub first. To make only the Linux archive, run
+It builds the Android app, the Linux archive and the Windows installer, asks before publishing, and puts them in a
+GitHub release with [gh](https://cli.github.com). Add `--draft` to check it on GitHub first. To make only the Linux archive, run
 `cargo xtask linux archive`.
 
 ## Run it without installing
@@ -159,6 +181,18 @@ To try things without touching your own tabs, use another data folder:
 ```sh
 ARCUS_DATA_DIR=/tmp/arcus CEF_PATH=~/.local/share/cef-codecs cargo run -p arcus
 ```
+
+## On Android
+
+The spaces, favorites, pinned and Today tabs work as on the computer. The pages are shown by Android's WebView, which
+is Chromium and is updated by the Play Store.
+
+- Tap the pill at the bottom to search or type an address. It goes away as you scroll down
+- Swipe it up for the sidebar, or sideways for the next tab
+- In the sidebar, swipe sideways for the next space. Hold a tab or a space for its menu
+
+It doesn't have extensions, passwords, profiles or sync, and sites can't use the camera, the microphone or your
+location. Its tabs aren't those of your computer. It doesn't tell you about new versions: install them over the old one.
 
 ## Shortcuts
 
@@ -253,7 +287,8 @@ cargo test -p arcus-core
 ```
 
 `crates/arcus` is the app. Start with `browser.rs` for the window and the commands, and `chromium.rs` for the
-engine. `xtask` installs Arcus and makes the Windows installer.
+engine. `crates/arcus-android` is the app for Android, where Rust makes the interface out of Android's own views.
+`xtask` installs Arcus, and makes the Windows installer and the Android app.
 
 On Windows, Chromium's sandbox only works for a program made by CEF. So the installed `arcus.exe` is CEF's
 `bootstrap.exe`, and Arcus is the `arcus.dll` it loads.
