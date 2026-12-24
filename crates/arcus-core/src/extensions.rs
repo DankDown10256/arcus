@@ -20,6 +20,9 @@ const FOLDER: &str = "Extensions";
 /// Kept by the store for its own checks. Chromium refuses it in a folder it didn't install itself.
 const STORE_FILES: &str = "_metadata";
 const MOST_SITES_NAMED: usize = 3;
+/// Permissions that reach nothing of the person's by themselves.
+const QUIET: [&str; 10] =
+    ["activeTab", "alarms", "contextMenus", "declarativeContent", "idle", "offscreen", "scripting", "sidePanel", "storage", "unlimitedStorage"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,9 +75,11 @@ impl Access {
                 "proxy" => "Choose where your traffic goes",
                 "debugger" => "Control pages like the developer tools do",
                 "desktopCapture" | "tabCapture" | "pageCapture" => "Record what is on a page",
-                _ => continue,
+                quiet if QUIET.contains(&quiet) => continue,
+                _ => "",
             };
-            let line = t(line).to_owned();
+            // Without words of its own, Chromium's name for it is better than nothing.
+            let line = if line.is_empty() { t_with("Use Chromium's permission \"{}\"", permission) } else { t(line).to_owned() };
             if !lines.contains(&line) {
                 lines.push(line);
             }
@@ -547,6 +552,7 @@ mod tests {
         let access = |manifest| super::access(&serde_json::from_str(manifest).unwrap()).lines();
         assert_eq!(access(r#"{"host_permissions": ["<all_urls>"], "permissions": ["tabs", "history"]}"#).len(), 2);
         assert_eq!(access(r#"{"permissions": ["storage"]}"#), ["It asks for nothing special"]);
+        assert_eq!(access(r#"{"permissions": ["cookies", "alarms", "contentSettings"]}"#), ["Use Chromium's permission \"cookies\"", "Use Chromium's permission \"contentSettings\""]);
         assert_eq!(access(r#"{"host_permissions": ["https://a.com/*", "https://b.com/*"]}"#), ["Read and change what is on a.com, b.com"]);
     }
 
