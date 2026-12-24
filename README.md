@@ -20,6 +20,7 @@ There is also a first version [for Android](#on-android), with less in it.
 - A command bar for addresses, searches, open tabs, history and commands. It completes the addresses you use and finds
   your past searches, from the history on your computer only
 - A sidebar that stays, hides, or comes out when the mouse reaches the left edge
+- Private windows, each with its own cookies. Their tabs, history and cookies stay in memory and go when you close them
 - Tabs go in eco after two minutes in the background: they stop using the processor and give memory back. They come
   back as you left them, without loading again. Those that play sound, use your microphone or camera, download, were
   given files, or may send you notifications stay awake
@@ -200,6 +201,7 @@ location. Its tabs aren't those of your computer. It doesn't tell you about new 
 | Keys | |
 |---|---|
 | Ctrl+T | New tab |
+| Ctrl+Shift+N | New private window |
 | Ctrl+L | Edit the address |
 | Ctrl+W | Close the tab |
 | Ctrl+Shift+T | Reopen the last closed tab |

@@ -175,7 +175,7 @@ fn urls(arguments: impl IntoIterator<Item = String>) -> Vec<String> {
     arguments.into_iter().filter(|argument| !argument.is_empty() && !argument.starts_with('-')).map(|argument| typed_url::from_input(&argument, home.as_deref())).collect()
 }
 
-fn window_options(session: &Session, cx: &mut App) -> WindowOptions {
+pub fn window_options(session: &Session, cx: &mut App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(session.window_width as f32), px(session.window_height as f32)), cx);
     WindowOptions {
         window_bounds: Some(if session.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),

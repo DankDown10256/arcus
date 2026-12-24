@@ -145,6 +145,7 @@ fn french(text: &str) -> Option<&'static str> {
     Some(match text {
         // Commands
         "New Tab" => "Nouvel onglet",
+        "New Private Window" => "Nouvelle fenêtre privée",
         "Open Command Bar" => "Ouvrir la barre de commandes",
         "Close Tab" => "Fermer l'onglet",
         "Restore Last Closed Tab" => "Rouvrir le dernier onglet fermé",
@@ -214,6 +215,13 @@ fn french(text: &str) -> Option<&'static str> {
         "Clear" => "Vider",
         "Archive the tabs you aren't using" => "Archiver les onglets non utilisés",
         "Ctrl+T opens a tab" => "Ctrl+T ouvre un onglet",
+        "Private Browsing" => "Navigation privée",
+        "Arcus keeps no history, tabs or cookies from this window. They go when you close it." => {
+            "Arcus ne garde ni historique, ni onglets, ni cookies de cette fenêtre. Tout part quand vous la fermez."
+        }
+        "Your downloads stay. Websites and your network can still see what you do." => {
+            "Vos téléchargements restent. Les sites et votre réseau peuvent toujours voir ce que vous faites."
+        }
         "Rename…" => "Renommer…",
         "Delete Folder" => "Supprimer le dossier",
         "Unpin Tab" => "Détacher l'onglet",
@@ -268,6 +276,8 @@ fn french(text: &str) -> Option<&'static str> {
         "The sidebar comes out at the left edge" => "La barre latérale apparaît au bord gauche",
         "Sidebar hidden. Ctrl+S: show, Ctrl+Shift+S: on hover" => "Barre masquée. Ctrl+S : afficher, Ctrl+Maj+S : au survol",
         "This is your only space" => "C'est votre seul espace",
+        "The private window couldn't open" => "Impossible d'ouvrir la fenêtre privée",
+        "Extensions are managed in a normal window" => "Les extensions se gèrent dans une fenêtre normale",
         "Restart Arcus for the change to apply" => "Redémarrez Arcus pour appliquer le changement",
 
         "This page" => "Cette page",

@@ -410,8 +410,13 @@ impl Browser {
             .gap(px(4.))
             .child(self.render_downloads_button(cx))
             .child(self.render_settings_button(cx))
-            .child(div().flex_1().min_w_0().flex().flex_wrap().justify_center().gap(px(4.)).children(spaces))
-            .child(add)
+            .map(|line| {
+                // A private window has one space, which can't be left.
+                if self.is_private {
+                    return line.child(div().flex_1().h(px(28.)).flex().items_center().justify_end().pr(px(6.)).child(icon("private").text_color(look.ink(0.6))));
+                }
+                line.child(div().flex_1().min_w_0().flex().flex_wrap().justify_center().gap(px(4.)).children(spaces)).child(add)
+            })
     }
 }
 

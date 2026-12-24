@@ -4,6 +4,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     NewTab,
+    NewPrivateWindow,
     OpenCommandBar,
     CloseTab,
     ReopenClosedTab,
@@ -64,6 +65,7 @@ const fn info(action: Action, id: &'static str, name: &'static str, shortcuts: &
 
 pub const ALL: &[ActionInfo] = &[
     info(Action::NewTab, "newTab", "New Tab", &["ctrl-t"], false),
+    info(Action::NewPrivateWindow, "newPrivateWindow", "New Private Window", &["ctrl-shift-n"], true),
     info(Action::OpenCommandBar, "editURL", "Open Command Bar", &["ctrl-l"], false),
     info(Action::CloseTab, "closeTab", "Close Tab", &["ctrl-w"], true),
     info(Action::ReopenClosedTab, "reopenClosedTab", "Restore Last Closed Tab", &["ctrl-shift-t"], true),

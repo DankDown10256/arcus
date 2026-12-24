@@ -239,9 +239,19 @@ pub struct Engine {
     profiles: PathBuf,
     contexts: RefCell<HashMap<Id, RequestContext>>,
     accepted_languages: String,
+    /// Its pages share a profile that is only in memory, whatever the one they ask for.
+    is_private: bool,
 }
 
 impl Engine {
+    /// For a private window: the same Chromium, with cookies of its own that go with the window. What its pages tell
+    /// comes to that window only.
+    pub fn private(&self) -> (Engine, UnboundedReceiver<Event>) {
+        let (events, received) = unbounded();
+        let (profiles, accepted_languages) = (self.profiles.clone(), self.accepted_languages.clone());
+        (Engine { events, profiles, contexts: RefCell::default(), accepted_languages, is_private: true }, received)
+    }
+
     /// With `gnome_keyring`, the key that encrypts cookies is in GNOME Keyring, which asks for its password if it
     /// is locked. Chromium only looks for the key as it starts. `accepted_languages` is what websites are asked for,
     /// best first, with commas. `extensions` are the folders of those to load.
@@ -285,13 +295,19 @@ impl Engine {
             return Start::Failed;
         }
         let accepted_languages = accepted_languages.to_owned();
-        Start::Ready(Engine { events, profiles, contexts: RefCell::default(), accepted_languages }, received)
+        Start::Ready(Engine { events, profiles, contexts: RefCell::default(), accepted_languages, is_private: false }, received)
     }
 
     /// A page in a profile, with its own cookies and storage. None is the Default profile.
     pub fn new_page(&self, profile: Option<Id>, url: &str, muted: bool) -> Page {
         let page = Page::new(self.events.clone(), muted);
+        let profile = if self.is_private { Some(Id::NIL) } else { profile };
         let mut context = profile.and_then(|id| self.context(id));
+        // Without one, Chromium would take the Default profile, which keeps everything.
+        if self.is_private && context.is_none() {
+            page.0.send(PageEvent::Failed("Chromium couldn't make a private page".to_owned()));
+            return page;
+        }
         let created = browser_host_create_browser(
             Some(&windowless()),
             Some(&mut page.client()),
@@ -351,8 +367,9 @@ impl Engine {
             return Some(context.clone());
         }
         let settings = RequestContextSettings {
-            cache_path: path_text(&self.profiles.join(format!("Profile {profile}"))),
-            persist_session_cookies: 1,
+            // Without a folder, Chromium keeps it all in memory.
+            cache_path: if self.is_private { CefString::from("") } else { path_text(&self.profiles.join(format!("Profile {profile}"))) },
+            persist_session_cookies: (!self.is_private).into(),
             accept_language_list: CefString::from(self.accepted_languages.as_str()),
             ..Default::default()
         };

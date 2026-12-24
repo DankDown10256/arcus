@@ -57,6 +57,11 @@ impl Browser {
     // The store
 
     pub fn store_asked(&mut self, page: PageId, request: StoreRequest, answer: StoreAnswer, window: &mut Window, cx: &mut Context<Self>) {
+        // A private window doesn't know them. Dropped, the answer is a no.
+        if self.is_private && !matches!(request, StoreRequest::List) {
+            self.show_toast(t("Extensions are managed in a normal window"), cx);
+            return;
+        }
         match request {
             StoreRequest::List => {}
             StoreRequest::Install { id, name } => self.fetch_extension(page, id, name, answer, window, cx),

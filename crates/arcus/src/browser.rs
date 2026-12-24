@@ -24,13 +24,14 @@ use arcus_core::{
     session::{FLOATING_MARGIN, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, Session, SidebarMode, floating_sidebar_is_out, wants_gnome_keyring},
     settings::{Change, Settings, SettingsFile, wanted_language},
     store::{Closed, Placement, Section, Store},
+    theme::SpaceTheme,
     typed_url, zoom,
 };
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
-    Animation, AnimationExt, ClipboardItem, Context, CursorStyle, Decorations, DispatchPhase, DragMoveEvent, Empty, Entity, FocusHandle, HitboxBehavior, Image, MouseButton,
+    Animation, AnimationExt, App, ClipboardItem, Context, CursorStyle, Decorations, DispatchPhase, DragMoveEvent, Empty, Entity, FocusHandle, FontWeight, HitboxBehavior, Image, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, ResizeEdge, SharedString, Size, StyleRefinement, Subscription, Task, Window,
-    WindowAppearance, WindowBounds, canvas, div, ease_out_quint, prelude::*, px,
+    WindowAppearance, WindowBounds, WindowHandle, canvas, div, ease_out_quint, prelude::*, px,
 };
 
 use crate::{
@@ -93,8 +94,25 @@ pub struct Files {
     settings: JsonFile,
 }
 
+impl Files {
+    fn new(data: &Path) -> Self {
+        Files {
+            passwords: JsonFile::new(data, "passwords.json"),
+            sidebar: JsonFile::new(data, "sidebar.json"),
+            archive: JsonFile::new(data, "archive.json"),
+            history: JsonFile::new(data, "history.json"),
+            downloads: JsonFile::new(data, "downloads.json"),
+            permissions: JsonFile::new(data, "permissions.json"),
+            extensions: JsonFile::new(data, EXTENSIONS_FILE),
+            session: JsonFile::new(data, SESSION_FILE),
+            settings: JsonFile::new(data, SETTINGS_FILE),
+        }
+    }
+}
+
 /// What the data folder holds, read before there is a window.
 pub struct Saved {
+    is_private: bool,
     store: Store,
     history: History,
     downloads: Downloads,
@@ -126,17 +144,7 @@ impl Saved {
     /// An error means a file is there but can't be read.
     pub fn read(paths: &Paths) -> io::Result<Self> {
         let now = Timestamp::now();
-        let files = Files {
-            passwords: JsonFile::new(&paths.data, "passwords.json"),
-            sidebar: JsonFile::new(&paths.data, "sidebar.json"),
-            archive: JsonFile::new(&paths.data, "archive.json"),
-            history: JsonFile::new(&paths.data, "history.json"),
-            downloads: JsonFile::new(&paths.data, "downloads.json"),
-            permissions: JsonFile::new(&paths.data, "permissions.json"),
-            extensions: JsonFile::new(&paths.data, EXTENSIONS_FILE),
-            session: JsonFile::new(&paths.data, SESSION_FILE),
-            settings: JsonFile::new(&paths.data, SETTINGS_FILE),
-        };
+        let files = Files::new(&paths.data);
         let settings_file = SettingsFile::new(files.settings.load()?.unwrap_or_default());
         let document = files.sidebar.load()?.unwrap_or_else(|| SidebarDocument::fresh(now));
         let store =
@@ -146,8 +154,39 @@ impl Saved {
         let permissions = Permissions::new(files.permissions.load()?.unwrap_or_default());
         let extensions = Extensions::new(files.extensions.load()?.unwrap_or_default(), &paths.data);
         extensions.tidy();
-        let favicons = Favicons::new(paths.data.join("Favicons"));
-        Ok(Saved { store, history, downloads, permissions, extensions, settings_file, files, favicons, data_folder: paths.data.clone() })
+        let favicons = Favicons::new(Some(paths.data.join("Favicons")));
+        Ok(Saved { is_private: false, store, history, downloads, permissions, extensions, settings_file, files, favicons, data_folder: paths.data.clone() })
+    }
+
+    /// What a private window starts with: the settings and the look of `browser`, and nothing it has seen.
+    fn private(browser: &Browser) -> Self {
+        let now = Timestamp::now();
+        let mut document = SidebarDocument::fresh(now);
+        for space in &mut document.spaces {
+            space.title = t("Private Browsing").to_owned();
+            space.theme = SpaceTheme::new(&["#1A1314", "#3B2226"], 0.9, 0.14, "dark");
+        }
+        let from = browser.store.session();
+        let session = Session {
+            sidebar_visible: from.sidebar_visible,
+            sidebar_on_hover: from.sidebar_on_hover,
+            sidebar_width: from.sidebar_width,
+            window_width: from.window_width,
+            window_height: from.window_height,
+            ..Session::default()
+        };
+        Saved {
+            is_private: true,
+            store: Store::new(document, Vec::new(), session, browser.settings.clone(), now),
+            history: History::default(),
+            downloads: Downloads::default(),
+            permissions: Permissions::default(),
+            extensions: Extensions::new(Vec::new(), &browser.data_folder),
+            settings_file: browser.settings_file.clone(),
+            files: Files::new(&browser.data_folder),
+            favicons: Favicons::new(None),
+            data_folder: browser.data_folder.clone(),
+        }
     }
 
     pub fn session(&self) -> &Session {
@@ -174,6 +213,8 @@ pub struct LoadedPage {
 }
 
 pub struct Browser {
+    /// Nothing of this window is written down: its tabs, history and cookies go with it.
+    pub is_private: bool,
     pub store: Store,
     pub history: History,
     /// What `settings_file` says, read once. `change_settings` changes both.
@@ -254,6 +295,12 @@ pub fn is_dark(window: &Window) -> bool {
     matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
 
+/// A private window is dark whatever the settings say, to be told from the others at a glance.
+fn look(is_private: bool, store: &Store, settings: &Settings, window: &Window) -> Look {
+    let forced = if is_private { Some(true) } else { settings.website_appearance.forces_dark() };
+    Look::new(store.focused_space().theme.paint_as(forced, is_dark(window)))
+}
+
 impl Browser {
     pub fn new(saved: Saved, engine: Engine, mut events: UnboundedReceiver<Event>, urls: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page_view = cx.new(|cx| PageView::new(window, cx));
@@ -317,8 +364,9 @@ impl Browser {
         .detach();
 
         let settings = saved.settings_file.settings();
-        let look = Look::new(saved.store.focused_space().theme.paint_as(settings.website_appearance.forces_dark(), is_dark(window)));
+        let look = look(saved.is_private, &saved.store, &settings, window);
         let mut browser = Browser {
+            is_private: saved.is_private,
             store: saved.store,
             history: saved.history,
             settings,
@@ -370,15 +418,65 @@ impl Browser {
             was_fullscreen: false,
             _subscriptions: subscriptions,
         };
-        chromium::tell_store(browser.extensions.for_store());
+        if !browser.is_private {
+            chromium::tell_store(browser.extensions.for_store());
+        }
         browser.auto_archive(window, cx);
         for url in &urls {
             browser.store.open_tab(url, Placement::Foreground, Timestamp::now());
         }
         browser.changed(window, cx);
         browser.focus_page(window, cx);
-        browser.check_for_updates(window, cx);
+        if browser.is_private {
+            browser.open_command_bar(Mode::NewTab, "", window, cx);
+        } else {
+            browser.check_for_updates(window, cx);
+        }
         browser
+    }
+
+    // Private windows
+
+    fn open_private_window(&self, cx: &mut Context<Self>) {
+        let saved = Saved::private(self);
+        let (engine, events) = self.engine.private();
+        let options = crate::window_options(saved.session(), cx);
+        let opening = cx.open_window(options, move |window, cx| cx.new(|cx| Browser::new(saved, engine, events, Vec::new(), window, cx)));
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = opening.await {
+                eprintln!("can't open a private window: {error}");
+                let _ = this.update(cx, |this, cx| this.show_toast(t("The private window couldn't open"), cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The other windows of Arcus. Their `Browser` can be changed while this one is.
+    fn other_windows(window: &Window, cx: &App) -> Vec<WindowHandle<Browser>> {
+        let here = window.window_handle().window_id();
+        cx.windows().into_iter().filter(|other| other.window_id() != here).filter_map(|other| other.downcast()).collect()
+    }
+
+    /// For what a private window leaves to the one that keeps things. That one is always there: private windows close
+    /// with it.
+    pub fn in_main_window(&self, window: &Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        let main = Self::other_windows(window, cx).into_iter().find(|other| other.read(cx).is_ok_and(|browser| !browser.is_private));
+        let Some(main) = main else { return };
+        let _ = main.update(cx, |this, window, cx| {
+            window.activate_window();
+            then(this, window, cx);
+        });
+    }
+
+    fn close_private_windows(window: &Window, cx: &mut Context<Self>) {
+        for other in Self::other_windows(window, cx) {
+            let _ = other.update(cx, |this, window, cx| {
+                if this.is_private {
+                    this.closing(window, cx);
+                    window.remove_window();
+                }
+            });
+        }
     }
 
     // Keeping the window and the files up to date
@@ -392,7 +490,7 @@ impl Browser {
     }
 
     fn paint_theme(&mut self, window: &Window) {
-        self.look = Look::new(self.store.focused_space().theme.paint_as(self.settings.website_appearance.forces_dark(), is_dark(window)));
+        self.look = look(self.is_private, &self.store, &self.settings, window);
     }
 
     pub fn change_settings(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
@@ -437,6 +535,10 @@ impl Browser {
 
     /// Writes what changed. A file that couldn't be written stays marked, so the next change tries again.
     fn save_now(&mut self, cx: &mut Context<Self>) {
+        // Its files are the main window's.
+        if self.is_private {
+            return;
+        }
         let mut failure = None;
         let mut note = |dirty: &mut bool, result: io::Result<()>| match result {
             Ok(()) => *dirty = false,
@@ -483,6 +585,9 @@ impl Browser {
 
     /// The last thing before the window goes: everything saved, and every page told to end.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_private {
+            Self::close_private_windows(window, cx);
+        }
         let bounds = window.inner_window_bounds();
         self.store.update_session(|session| {
             session.maximized = matches!(bounds, WindowBounds::Maximized(_));
@@ -508,7 +613,12 @@ impl Browser {
     fn show_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.store.selected();
         let title = selected.and_then(|id| self.store.item(id)).map(SidebarItem::display_title);
-        window.set_window_title(title.as_deref().unwrap_or("Arcus"));
+        let title = title.as_deref().unwrap_or("Arcus");
+        if self.is_private {
+            window.set_window_title(&format!("{title} ({})", t("Private Browsing")));
+        } else {
+            window.set_window_title(title);
+        }
         let page = selected.and_then(|id| self.ensure_page(id));
         let is_another = self.page_view.update(cx, |view, cx| view.show(page, window, cx));
         if is_another {
@@ -983,6 +1093,7 @@ impl Browser {
             Action::Downloads => self.toggle_downloads(window, cx),
             Action::History => self.open_internal(InternalPage::History, window, cx),
             Action::NewTab => self.open_command_bar(Mode::NewTab, "", window, cx),
+            Action::NewPrivateWindow => self.open_private_window(cx),
             Action::OpenCommandBar => {
                 let url = selected.and_then(|id| self.url(id)).filter(|url| url != "about:blank").unwrap_or_default();
                 let url = InternalPage::parse(&url).map_or(url, InternalPage::address);
@@ -1062,6 +1173,8 @@ impl Browser {
             }
             Action::Fullscreen => window.toggle_fullscreen(),
             Action::NewFolder => self.open_command_bar(Mode::Name(Naming::NewFolder), "", window, cx),
+            // They would share its cookies, and it shows no way between them.
+            Action::NewSpace if self.is_private => {}
             Action::NewSpace => self.open_command_bar(Mode::Name(Naming::NewSpace), "", window, cx),
             Action::RenameSpace => {
                 let title = self.store.focused_space().title.clone();
@@ -1094,12 +1207,16 @@ impl Browser {
                     self.run_on_tab(action, id, window, cx);
                 }
             }
+            Action::GnomeKeyring if self.is_private => self.in_main_window(window, cx, |this, window, cx| this.ask_gnome_keyring(window, cx)),
             Action::GnomeKeyring => self.ask_gnome_keyring(window, cx),
             Action::Settings => self.open_settings(self.settings_page().unwrap_or(SettingsPage::General), window, cx),
             Action::Quit => {
                 self.closing(window, cx);
                 window.remove_window();
-                cx.quit();
+                // A private window only closes itself.
+                if !self.is_private {
+                    cx.quit();
+                }
             }
         }
     }
@@ -1273,7 +1390,33 @@ impl Browser {
         let page = if self.store.selected().is_some() {
             None
         } else {
-            let hint = div().absolute().inset_0().flex().items_center().justify_center().text_size(px(14.)).text_color(look.ink(0.4)).child(t("Ctrl+T opens a tab"));
+            let about = self.is_private.then(|| {
+                let lines = [
+                    "Arcus keeps no history, tabs or cookies from this window. They go when you close it.",
+                    "Your downloads stay. Websites and your network can still see what you do.",
+                ];
+                div()
+                    .max_w(px(460.))
+                    .mb(px(18.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(look.ink(0.9)).child(t("Private Browsing")))
+                    .children(lines.map(|line| div().text_color(look.ink(0.6)).child(t(line))))
+            });
+            let hint = div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .px(px(24.))
+                .text_center()
+                .text_size(px(14.))
+                .text_color(look.ink(0.4))
+                .children(about)
+                .child(t("Ctrl+T opens a tab"));
             Some(hint)
         };
         let internal = self.internal_page().map(|page| match page {

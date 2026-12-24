@@ -195,6 +195,8 @@ impl Browser {
                     self.stop_offering(cx);
                 }
             }
+            // The passwords there are can be used in a private window, but it adds none.
+            LoginReport::Attempt { .. } | LoginReport::Settled { .. } if self.is_private => {}
             LoginReport::Attempt { mut username, password } => {
                 if passwords::site_of(&frame.url).is_none() {
                     return;

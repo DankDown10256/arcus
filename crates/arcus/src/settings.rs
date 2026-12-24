@@ -63,6 +63,11 @@ impl Browser {
 
     /// Goes to the space's tab for it, or opens one. The settings share a tab.
     pub fn open_internal(&mut self, page: InternalPage, window: &mut Window, cx: &mut Context<Self>) {
+        // A private window has nothing to keep them in.
+        if self.is_private {
+            self.in_main_window(window, cx, move |this, window, cx| this.open_internal(page, window, cx));
+            return;
+        }
         let is_for_it = |id: &Id| self.url(*id).and_then(|url| InternalPage::parse(&url)).is_some_and(|other| other.title() == page.title());
         let open = self.store.selected().filter(is_for_it).or_else(|| self.store.tabs_in_focused_space().into_iter().find(is_for_it));
         let now = Timestamp::now();
