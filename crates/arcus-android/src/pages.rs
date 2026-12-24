@@ -1,7 +1,10 @@
 //! The pages behind the tabs. Only the ones used last stay loaded: a phone has little memory, and Android ends an app
 //! that takes too much. The others keep where they were, and load again when their tab comes back.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use arcus_core::Id;
 use jni::objects::JValue;
@@ -28,10 +31,28 @@ pub struct Pages {
     order: Vec<Id>,
     /// The history of the pages that were let go of, as a `Bundle`.
     rested: HashMap<Id, Object>,
-    last_number: u64,
+    /// Of private pages: where their cookies are.
+    profile: Option<String>,
 }
 
 impl Pages {
+    pub fn private(profile: String) -> Self {
+        let mut pages = Pages::default();
+        pages.profile = Some(profile);
+        pages
+    }
+
+    pub fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
+
+    /// Forgets the files of the websites, for all the pages of the profile.
+    pub fn clear_cache(&self) {
+        if let Some(page) = self.loaded.values().next() {
+            call(page.view.object(), "clearCache", "(Z)V", &[true.into()]);
+        }
+    }
+
     pub fn get(&self, tab: Id) -> Option<&Page> {
         self.loaded.get(&tab)
     }
@@ -50,8 +71,10 @@ impl Pages {
 
     /// Makes the page of a tab. Without an address, whoever asked for it fills it.
     pub fn open(&mut self, main: &Object, tab: Id, url: Option<&str>) -> View {
-        self.last_number += 1;
-        let page = Page { number: self.last_number, view: View::page(main, self.last_number as i64), loading: url.is_some(), progress: 0 };
+        // Never the same twice: private pages have a list of their own.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let page = Page { number, view: View::page(main, number as i64, self.profile()), loading: url.is_some(), progress: 0 };
         let view = page.view.clone();
         self.loaded.insert(tab, page);
         let rested = self.rested.remove(&tab).filter(|_| url.is_some());

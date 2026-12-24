@@ -36,12 +36,9 @@ final class Identity {
      */
     @SuppressWarnings("unchecked")
     private static void tellHints(Context context, WebSettings settings) throws Throwable {
-        ClassLoader loader = WebView.getWebViewClassLoader();
-        Method start = Class.forName("org.chromium.support_lib_glue.SupportLibReflectionUtil", false, loader)
-                .getDeclaredMethod("createWebViewProviderFactory");
-        InvocationHandler factory = (InvocationHandler) start.invoke(null);
+        ClassLoader loader = loader();
         InvocationHandler converter =
-                (InvocationHandler) call(loader, factory, "WebViewProviderFactoryBoundaryInterface", "getWebkitToCompatConverter", null, null);
+                (InvocationHandler) call(loader, factory(), "WebViewProviderFactoryBoundaryInterface", "getWebkitToCompatConverter", null, null);
         InvocationHandler all = (InvocationHandler)
                 call(loader, converter, "WebkitToCompatConverterBoundaryInterface", "convertSettings", WebSettings.class, settings);
 
@@ -57,7 +54,19 @@ final class Identity {
         call(loader, all, "WebSettingsBoundaryInterface", "setUserAgentMetadataFromMap", Map.class, hints);
     }
 
-    private static Object call(ClassLoader loader, InvocationHandler on, String type, String name, Class<?> takes, Object given) throws Throwable {
+    // The way into the WebView's own part of androidx.webkit
+
+    static ClassLoader loader() {
+        return WebView.getWebViewClassLoader();
+    }
+
+    static InvocationHandler factory() throws Throwable {
+        Method start = Class.forName("org.chromium.support_lib_glue.SupportLibReflectionUtil", false, loader())
+                .getDeclaredMethod("createWebViewProviderFactory");
+        return (InvocationHandler) start.invoke(null);
+    }
+
+    static Object call(ClassLoader loader, InvocationHandler on, String type, String name, Class<?> takes, Object given) throws Throwable {
         Class<?> owner = Class.forName(INTERFACES + type, false, loader);
         Method method = takes == null ? owner.getDeclaredMethod(name) : owner.getDeclaredMethod(name, takes);
         return on.invoke(null, method, takes == null ? new Object[0] : new Object[] {given});

@@ -216,6 +216,16 @@ fn french(text: &str) -> Option<&'static str> {
         "Archive the tabs you aren't using" => "Archiver les onglets non utilisés",
         "Ctrl+T opens a tab" => "Ctrl+T ouvre un onglet",
         "Private Browsing" => "Navigation privée",
+        "New Private Tab" => "Nouvel onglet privé",
+        "Private Tabs" => "Onglets privés",
+        "Back to Normal Tabs" => "Revenir aux onglets normaux",
+        "Close Private Tabs" => "Fermer les onglets privés",
+        "Private tabs need a newer Android System WebView. The Play Store has it." => {
+            "Les onglets privés demandent un Android System WebView plus récent, disponible sur le Play Store."
+        }
+        "Arcus keeps no history or tabs from here. Cookies are erased when you close the private tabs." => {
+            "Arcus ne garde ni historique ni onglets d'ici. Les cookies sont effacés quand vous fermez les onglets privés."
+        }
         "Arcus keeps no history, tabs or cookies from this window. They go when you close it." => {
             "Arcus ne garde ni historique, ni onglets, ni cookies de cette fenêtre. Tout part quand vous la fermez."
         }

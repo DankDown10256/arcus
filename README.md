@@ -192,6 +192,8 @@ is Chromium and is updated by the Play Store.
 - Swipe it up for the sidebar, or sideways for the next tab
 - In the sidebar, swipe sideways for the next space. Hold a tab or a space for its menu
 - The three dots in the sidebar lead to the settings, which are in a tab. `arcus::settings` opens them too
+- They open private tabs as well. Arcus keeps no history or tabs from these, and erases their cookies when you close
+  them. If Android ends the app first, the next start does it
 
 It doesn't have extensions, passwords, profiles or sync, and sites can't use the camera, the microphone or your
 location. Its tabs aren't those of your computer. It doesn't tell you about new versions: install them over the old one.

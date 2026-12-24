@@ -87,6 +87,12 @@ pub enum Message {
     MainMenu,
     ColorMenu(Id),
 
+    // The private tabs
+    NewPrivateTab,
+    PrivateTabs,
+    NormalTabs,
+    ClosePrivateTabs,
+
     // The settings
     Settings(SettingsPage),
     Choose(Choice),
@@ -175,6 +181,42 @@ enum Axis {
     Along,
 }
 
+/// The normal tabs or the private ones, while the others are in front.
+struct Aside {
+    store: Store,
+    history: History,
+    history_changed: bool,
+    pages: Pages,
+}
+
+impl Aside {
+    /// Their pages may still be loading.
+    fn heard(&mut self, tab: Id, event: PageEvent) {
+        match event {
+            PageEvent::Started(url) | PageEvent::Moved(url) => {
+                if url != "about:blank" && !url.is_empty() {
+                    self.store.note_url(tab, &url);
+                }
+            }
+            PageEvent::Finished(url) => {
+                if let Some(page) = self.pages.get_mut(tab) {
+                    page.loading = false;
+                }
+                let title = self.store.item(tab).and_then(|item| item.tab()).map(|tab| tab.saved_title.clone()).unwrap_or_default();
+                self.history.visited(&url, &title, Timestamp::now());
+                self.history_changed = true;
+            }
+            PageEvent::Title(title) => self.store.note_title(tab, &title),
+            PageEvent::Closed => {
+                self.store.close(tab, false, |other| self.pages.is_loaded(other), Timestamp::now());
+                self.pages.close(tab);
+            }
+            PageEvent::Gone => self.pages.close(tab),
+            _ => {}
+        }
+    }
+}
+
 pub struct App {
     main: Object,
     cache: PathBuf,
@@ -185,6 +227,10 @@ pub struct App {
     history_changed: bool,
     save_is_due: bool,
     pages: Pages,
+    /// The tabs in front are the private ones: nothing of them is written down.
+    is_private: bool,
+    /// The private tabs, if there are any, or the normal ones when `is_private`.
+    aside: Option<Aside>,
     said: Said,
 
     system_language: String,
@@ -288,6 +334,8 @@ impl App {
             history_changed: false,
             save_is_due: false,
             pages: Pages::default(),
+            is_private: false,
+            aside: None,
             said,
             system_language: language.to_owned(),
             system_dark,
@@ -314,6 +362,8 @@ impl App {
             settings_view,
             settings_shown: false,
         };
+        // Before the first page: Chromium keeps the profiles it has used until the app ends.
+        call(&app.main, "forgetPrivateProfiles", "()V", &[]);
         app.paint();
         app.show_selected();
         app
@@ -340,6 +390,7 @@ impl App {
             Event::Back => self.back(),
             Event::Open(url) => {
                 self.close_everything();
+                self.show_private(false);
                 self.open_tab(&url, Placement::Foreground);
             }
             Event::Did(what) => {
@@ -365,6 +416,10 @@ impl App {
             Event::Page(number, event) => {
                 if let Some(tab) = self.pages.tab_of(number) {
                     self.page_said(tab, event);
+                } else if let Some(aside) = &mut self.aside
+                    && let Some(tab) = aside.pages.tab_of(number)
+                {
+                    aside.heard(tab, event);
                 }
             }
             Event::Popup(number, message) => {
@@ -379,31 +434,96 @@ impl App {
         self.save_later();
     }
 
+    // The private tabs
+
+    /// Puts the private tabs in front, or the normal ones. False when this phone can't have private ones.
+    fn show_private(&mut self, private: bool) -> bool {
+        if self.is_private == private {
+            return true;
+        }
+        if self.aside.is_none() {
+            let profile = get(&self.main, "newPrivateProfile", "()Ljava/lang/String;", &[]).map(|name| string(&mut java::env(), &name.into())).unwrap_or_default();
+            if profile.is_empty() {
+                self.toast(t("Private tabs need a newer Android System WebView. The Play Store has it."));
+                return false;
+            }
+            let now = Timestamp::now();
+            self.aside = Some(Aside {
+                store: Store::new(SidebarDocument::private(now), Vec::new(), Session::default(), self.settings.settings(), now),
+                history: History::default(),
+                history_changed: false,
+                pages: Pages::private(profile),
+            });
+        }
+        if let Some(before) = self.staged.and_then(|before| self.pages.get(before)) {
+            pages::ask(&before.view, "onPause");
+        }
+        self.stage.clear();
+        self.staged = None;
+        self.settings_shown = false;
+        if let Some(aside) = &mut self.aside {
+            std::mem::swap(&mut self.store, &mut aside.store);
+            std::mem::swap(&mut self.history, &mut aside.history);
+            std::mem::swap(&mut self.history_changed, &mut aside.history_changed);
+            std::mem::swap(&mut self.pages, &mut aside.pages);
+        }
+        self.is_private = private;
+        call(&self.main, "hideFromPictures", "(Z)V", &[private.into()]);
+        self.paint();
+        self.refresh();
+        if !private && self.aside.as_ref().is_some_and(|aside| aside.store.tabs_in_focused_space().is_empty()) {
+            self.forget_private();
+        }
+        true
+    }
+
+    /// Ends the private tabs, with all that their websites kept.
+    fn forget_private(&mut self) {
+        self.show_private(false);
+        let Some(aside) = self.aside.take() else { return };
+        let profile = aside.pages.profile().map(str::to_owned);
+        aside.pages.clear_cache();
+        // First the pages go, or they could still write something.
+        drop(aside);
+        if let Some(profile) = profile {
+            call(&self.main, "emptyPrivateProfile", "(Ljava/lang/String;)V", &[JValue::Object(&text(&profile))]);
+        }
+    }
+
     // Files
 
     fn save_later(&mut self) {
-        let dirty = self.store.dirty;
-        if (dirty.sidebar || dirty.archive || dirty.session || self.history_changed || self.settings.dirty) && !self.save_is_due {
+        let (dirty, visited) = match &self.aside {
+            Some(normal) if self.is_private => (normal.store.dirty, normal.history_changed),
+            _ => (self.store.dirty, self.history_changed),
+        };
+        if (dirty.sidebar || dirty.archive || dirty.session || visited || self.settings.dirty) && !self.save_is_due {
             self.save_is_due = true;
             let what = self.said.say(Scope::Ends, Message::Save);
             self.root.later(SAVE_AFTER, what);
         }
     }
 
+    /// The normal tabs, wherever they are. Never the private ones.
     fn save(&mut self) {
-        let dirty = std::mem::take(&mut self.store.dirty);
+        let (store, history, visited) = match &mut self.aside {
+            Some(normal) if self.is_private => (&mut normal.store, &normal.history, &mut normal.history_changed),
+            None if self.is_private => return,
+            _ => (&mut self.store, &self.history, &mut self.history_changed),
+        };
+        let dirty = std::mem::take(&mut store.dirty);
         let mut results = Vec::new();
         if dirty.sidebar {
-            results.push(self.files.sidebar.save(&self.store.document()));
+            results.push(self.files.sidebar.save(&store.document()));
         }
         if dirty.archive {
-            results.push(self.files.archive.save(&self.store.archive()));
+            results.push(self.files.archive.save(&store.archive()));
         }
         if dirty.session {
-            results.push(self.files.session.save(self.store.session()));
+            results.push(self.files.session.save(store.session()));
         }
-        if std::mem::take(&mut self.history_changed) {
-            results.push(self.files.history.save(&self.history.entries()));
+        if std::mem::take(visited) {
+            results.push(self.files.history.save(&history.entries()));
         }
         if std::mem::take(&mut self.settings.dirty) {
             results.push(self.files.settings.save(self.settings.fields()));
@@ -420,7 +540,9 @@ impl App {
     }
 
     fn space_paint(&self) -> Paint {
-        self.store.focused_space().theme.paint_as(self.settings.settings().website_appearance.forces_dark(), self.system_dark)
+        // The private tabs are always dark, to be told from the others at a glance.
+        let forced = if self.is_private { Some(true) } else { self.settings.settings().website_appearance.forces_dark() };
+        self.store.focused_space().theme.paint_as(forced, self.system_dark)
     }
 
     /// The colours of the space in front.
@@ -558,6 +680,8 @@ impl App {
 
     /// Goes to the space's tab for them, or opens one.
     fn open_settings(&mut self, page: SettingsPage) {
+        // They are the normal tabs' too.
+        self.show_private(false);
         let now = Timestamp::now();
         let open = self.store.selected().filter(|&tab| self.settings_page(tab).is_some());
         let open = open.or_else(|| self.store.tabs_in_focused_space().into_iter().find(|&tab| self.settings_page(tab).is_some()));
@@ -590,6 +714,9 @@ impl App {
             }
             _ => {}
         }
+        if let Some(aside) = &mut self.aside {
+            aside.store.set_settings(settings.clone());
+        }
         self.store.set_settings(settings);
         self.refresh();
     }
@@ -605,6 +732,17 @@ impl App {
         let name = View::text(&self.main, &space.title, 20., self.look.ink(0.6)).bold();
         name.gravity(MIDDLE);
         middle.add(&name, sized(FILL, WRAP).margins(24., 8., 24., 0.));
+        if self.is_private {
+            let lines = [
+                "Arcus keeps no history or tabs from here. Cookies are erased when you close the private tabs.",
+                "Your downloads stay. Websites and your network can still see what you do.",
+            ];
+            for line in lines {
+                let line = View::text(&self.main, t(line), 14., self.look.ink(0.6)).several_lines();
+                line.gravity(MIDDLE);
+                middle.add(&line, sized(FILL, WRAP).margins(32., 12., 32., 0.));
+            }
+        }
         middle.on_tap((Scope::Always as i64) << 32 | self.said.messages[Scope::Always as usize].iter().position(|message| *message == Message::NewTab).unwrap_or(0) as i64);
         self.stage.add(&middle, sized(FILL, FILL));
     }
@@ -769,6 +907,7 @@ impl App {
     fn open_search(&mut self, new_tab: bool) {
         self.close_panel();
         let url = self.selected_url().filter(|_| !new_tab).unwrap_or_default();
+        self.search.field.keyboard_learns(!self.is_private);
         self.search.show(&self.look, &url, new_tab);
         self.suggest();
     }
@@ -841,6 +980,10 @@ impl App {
     fn go(&mut self, url: &str) {
         let new_tab = self.search.new_tab;
         self.search.close(&mut self.said);
+        if let Some(page) = settings::page_of(url).filter(|_| self.is_private) {
+            self.open_settings(page);
+            return;
+        }
         match self.store.selected().filter(|_| !new_tab) {
             Some(tab) => {
                 let was_loaded = self.pages.is_loaded(tab);
@@ -944,7 +1087,7 @@ impl App {
         let completion = suggestions::complete(&typed, &self.history, now);
         let engine = self.settings.settings().search_engine;
         let mut found = suggestions::suggest(&typed, completion.as_ref(), &self.store, &self.history, engine, None, now);
-        found.retain(search::fits_a_phone);
+        found.retain(|suggestion| search::fits_a_phone(suggestion) && (!self.is_private || search::fits_private_tabs(suggestion)));
         self.search.suggestions = found;
 
         let page = self.selected_page().filter(|_| !self.search.new_tab && typed.is_empty());
@@ -954,7 +1097,9 @@ impl App {
                 actions.push(("forward", t("Go Forward"), Message::Do(Action::GoForward)));
             }
             actions.push(("reload", t("Refresh the Page"), Message::Do(Action::Reload)));
-            actions.push(("pin", t("Pin/Unpin Tab"), Message::Do(Action::PinTab)));
+            if !self.is_private {
+                actions.push(("pin", t("Pin/Unpin Tab"), Message::Do(Action::PinTab)));
+            }
             actions.push(("copy", t("Copy URL"), Message::Do(Action::CopyUrl)));
             actions.push(("share", t("Share"), Message::Share));
             actions
@@ -1150,13 +1295,32 @@ impl App {
                 self.menu(&t_with("Move to {}", "…"), choices);
             }
             Message::MainMenu => {
-                let choices = [
-                    ("Settings", Message::Settings(SettingsPage::General)),
-                    ("New Space", Message::NewSpace),
-                    ("Reopen Closed Tab", Message::Do(Action::ReopenClosedTab)),
-                ];
-                self.menu("Arcus", choices.map(|(name, message)| (t(name).to_owned(), message)).to_vec());
+                let mut choices = vec![("New Private Tab", Message::NewPrivateTab)];
+                if self.is_private {
+                    choices.push(("Back to Normal Tabs", Message::NormalTabs));
+                    choices.push(("Close Private Tabs", Message::ClosePrivateTabs));
+                } else {
+                    if self.aside.is_some() {
+                        choices.push(("Private Tabs", Message::PrivateTabs));
+                    }
+                    choices.push(("Settings", Message::Settings(SettingsPage::General)));
+                    choices.push(("New Space", Message::NewSpace));
+                }
+                choices.push(("Reopen Closed Tab", Message::Do(Action::ReopenClosedTab)));
+                self.menu("Arcus", choices.into_iter().map(|(name, message)| (t(name).to_owned(), message)).collect());
             }
+            Message::NewPrivateTab => {
+                if self.show_private(true) {
+                    self.open_search(true);
+                }
+            }
+            Message::PrivateTabs => {
+                self.show_private(true);
+            }
+            Message::NormalTabs => {
+                self.show_private(false);
+            }
+            Message::ClosePrivateTabs => self.forget_private(),
             Message::ColorMenu(space) => {
                 let dark = self.is_dark();
                 self.sheet.show_colors(&self.main, &self.look, &mut self.said, t("Colors"), |theme| Message::SpaceTheme(space, theme), dark, self.bottom);
@@ -1266,12 +1430,14 @@ impl App {
         let section = self.store.section(tab);
         let pin = if section == Some(Section::Pinned) { t("Unpin Tab") } else { t("Pin Tab") };
         let favorite = if section == Some(Section::Favorites) { t("Remove from Favorites") } else { t("Add to Favorites") };
-        let mut choices = vec![
-            (pin.to_owned(), Message::Pin(tab)),
-            (favorite.to_owned(), Message::Favorite(tab)),
-            (t("Rename…").to_owned(), Message::AskName(tab)),
-            (t("Copy URL").to_owned(), Message::CopyAddress(tab)),
-        ];
+        let mut choices = Vec::new();
+        // A private tab has nowhere to stay.
+        if !self.is_private {
+            choices.push((pin.to_owned(), Message::Pin(tab)));
+            choices.push((favorite.to_owned(), Message::Favorite(tab)));
+        }
+        choices.push((t("Rename…").to_owned(), Message::AskName(tab)));
+        choices.push((t("Copy URL").to_owned(), Message::CopyAddress(tab)));
         if self.store.spaces().len() > 1 {
             choices.push((t_with("Move to {}", "…"), Message::MoveMenu(tab)));
         }
@@ -1281,6 +1447,9 @@ impl App {
     }
 
     fn space_menu(&mut self, space: Id) {
+        if self.is_private {
+            return;
+        }
         let Some(name) = self.store.space(space).map(|space| space.title.clone()) else { return };
         let mut choices = vec![
             (t("Rename Space").to_owned(), Message::AskSpaceName(space)),

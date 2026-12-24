@@ -319,4 +319,15 @@ impl SidebarDocument {
             extra: Extra::new(),
         }
     }
+
+    /// The tabs of a private window. It is never saved.
+    pub fn private(now: Timestamp) -> Self {
+        let mut document = Self::fresh(now);
+        for space in &mut document.spaces {
+            space.title = t("Private Browsing").to_owned();
+            space.emoji = "🕶️".to_owned();
+            space.theme = SpaceTheme::new(&["#1A1314", "#3B2226"], 0.9, 0.14, "dark");
+        }
+        document
+    }
 }

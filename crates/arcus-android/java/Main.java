@@ -189,6 +189,30 @@ public final class Main extends Activity {
         field.requestFocus();
     }
 
+    // Private tabs
+
+    /** The name of a new profile, or nothing when this WebView can't have one. */
+    String newPrivateProfile() {
+        return Secret.isPossible() ? Secret.newProfile() : "";
+    }
+
+    void emptyPrivateProfile(String profile) {
+        Secret.empty(profile);
+    }
+
+    void forgetPrivateProfiles() {
+        Secret.forgetAll();
+    }
+
+    /** Android shows no picture of a private page among the recent apps, and takes no screenshot of it. */
+    void hideFromPictures(boolean hidden) {
+        if (hidden) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
     // Settings
 
     /** Light or dark for the websites, which follow the app. Android keeps it. Before Android 12, they follow the system. */

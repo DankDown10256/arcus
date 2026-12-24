@@ -10,6 +10,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
@@ -29,11 +31,17 @@ import java.util.Locale;
 final class Page extends WebView {
     private final Main main;
     private final long number;
+    /** Of a private page. Null for the others. */
+    private final String profile;
 
-    Page(Main main, long number) {
+    Page(Main main, long number, String profile) {
         super(main);
         this.main = main;
         this.number = number;
+        this.profile = profile;
+        if (profile != null) {
+            Secret.use(this, profile);
+        }
 
         WebSettings settings = getSettings();
         settings.setJavaScriptEnabled(true);
@@ -57,6 +65,16 @@ final class Page extends WebView {
 
     private void tell(int what, String text, int count) {
         Native.page(number, what, text == null ? "" : text, count);
+    }
+
+    @Override
+    public InputConnection onCreateInputConnection(EditorInfo field) {
+        InputConnection connection = super.onCreateInputConnection(field);
+        if (profile != null) {
+            // The keyboard isn't to learn what is typed here.
+            field.imeOptions |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+        }
+        return connection;
     }
 
     @Override
@@ -93,7 +111,8 @@ final class Page extends WebView {
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
                 .addRequestHeader("User-Agent", agent);
-        String cookies = CookieManager.getInstance().getCookie(url);
+        CookieManager jar = profile == null ? CookieManager.getInstance() : Secret.cookies(profile);
+        String cookies = jar == null ? null : jar.getCookie(url);
         if (cookies != null) {
             request.addRequestHeader("Cookie", cookies);
         }
@@ -164,6 +183,10 @@ final class Page extends WebView {
 
         @Override
         public void onReceivedIcon(WebView view, Bitmap icon) {
+            // The pictures are kept in files named after the websites.
+            if (profile != null) {
+                return;
+            }
             String host = view.getUrl() == null ? null : Uri.parse(view.getUrl()).getHost();
             if (host == null || !host.matches("[A-Za-z0-9.-]+")) {
                 return;

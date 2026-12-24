@@ -128,3 +128,9 @@ pub fn fits_a_phone(suggestion: &Suggestion) -> bool {
         _ => true,
     }
 }
+
+/// Private tabs have one space with its own look, and nowhere to stay.
+pub fn fits_private_tabs(suggestion: &Suggestion) -> bool {
+    use arcus_core::actions::Action::*;
+    !matches!(suggestion.target, Target::Run(PinTab | FavoriteTab | NewSpace | NextTheme))
+}

@@ -169,9 +169,11 @@ impl View {
         call(&self.object, "setList", "(Landroid/view/View;)V", &[JValue::Object(&list.object)]);
     }
 
-    pub fn page(main: &Object, number: i64) -> View {
-        let signature = format!("(L{PACKAGE}/Main;J)V");
-        let object = new(&format!("{PACKAGE}/Page"), &signature, &[JValue::Object(main), JValue::Long(number)]);
+    /// With the profile of a private one.
+    pub fn page(main: &Object, number: i64, profile: Option<&str>) -> View {
+        let signature = format!("(L{PACKAGE}/Main;JLjava/lang/String;)V");
+        let profile = profile.map_or_else(JObject::null, text);
+        let object = new(&format!("{PACKAGE}/Page"), &signature, &[JValue::Object(main), JValue::Long(number), JValue::Object(&profile)]);
         View { object: keep(&object), kind: Kind::Other }
     }
 
@@ -205,12 +207,10 @@ impl View {
     /// A line to type an address or a search in.
     pub fn field(context: &Object, size: f32, what: i64) -> View {
         const URI: i32 = 0x1 | 0x10;
-        const GO: i32 = 2;
-        const NO_EXTRACT: i32 = 0x1000_0000;
         let view = Self::make(context, "android/widget/EditText", Kind::Other);
         call(&view.object, "setSingleLine", "(Z)V", &[true.into()]);
         call(&view.object, "setInputType", "(I)V", &[JValue::Int(URI)]);
-        call(&view.object, "setImeOptions", "(I)V", &[JValue::Int(GO | NO_EXTRACT)]);
+        view.keyboard_learns(true);
         call(&view.object, "setSelectAllOnFocus", "(Z)V", &[true.into()]);
         call(&view.object, "setBackground", "(Landroid/graphics/drawable/Drawable;)V", &[JValue::Object(&JObject::null())]);
         view.text_size(size);
@@ -218,6 +218,15 @@ impl View {
         call(&view.object, "addTextChangedListener", "(Landroid/text/TextWatcher;)V", &[JValue::Object(&hear)]);
         call(&view.object, "setOnEditorActionListener", "(Landroid/widget/TextView$OnEditorActionListener;)V", &[JValue::Object(&hear)]);
         view
+    }
+
+    /// Whether the keyboard may keep the words typed in this field.
+    pub fn keyboard_learns(&self, learns: bool) {
+        const GO: i32 = 2;
+        const NO_EXTRACT: i32 = 0x1000_0000;
+        const NO_LEARNING: i32 = 0x0100_0000;
+        let options = GO | NO_EXTRACT | if learns { 0 } else { NO_LEARNING };
+        call(&self.object, "setImeOptions", "(I)V", &[JValue::Int(options)]);
     }
 
     /// One of the symbols in res/drawable.

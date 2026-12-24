@@ -24,7 +24,6 @@ use arcus_core::{
     session::{FLOATING_MARGIN, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, Session, SidebarMode, floating_sidebar_is_out, wants_gnome_keyring},
     settings::{Change, Settings, SettingsFile, wanted_language},
     store::{Closed, Placement, Section, Store},
-    theme::SpaceTheme,
     typed_url, zoom,
 };
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
@@ -161,11 +160,6 @@ impl Saved {
     /// What a private window starts with: the settings and the look of `browser`, and nothing it has seen.
     fn private(browser: &Browser) -> Self {
         let now = Timestamp::now();
-        let mut document = SidebarDocument::fresh(now);
-        for space in &mut document.spaces {
-            space.title = t("Private Browsing").to_owned();
-            space.theme = SpaceTheme::new(&["#1A1314", "#3B2226"], 0.9, 0.14, "dark");
-        }
         let from = browser.store.session();
         let session = Session {
             sidebar_visible: from.sidebar_visible,
@@ -177,7 +171,7 @@ impl Saved {
         };
         Saved {
             is_private: true,
-            store: Store::new(document, Vec::new(), session, browser.settings.clone(), now),
+            store: Store::new(SidebarDocument::private(now), Vec::new(), session, browser.settings.clone(), now),
             history: History::default(),
             downloads: Downloads::default(),
             permissions: Permissions::default(),
