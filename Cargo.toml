@@ -4,7 +4,7 @@ members = ["crates/arcus", "crates/arcus-core", "xtask"]
 default-members = ["crates/arcus", "crates/arcus-core"]
 
 [workspace.package]
-version = "1.7.1"
+version = "1.7.2"
 edition = "2024"
 # GPUI's own minimum: it uses `cfg_select!`.
 rust-version = "1.95"
