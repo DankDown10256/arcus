@@ -1,35 +1,80 @@
-# Contributing Guidelines
+<img src="data/arcus.svg" width="72" height="72" alt="Arcus logo: a narrow arch beside a wide one">
 
-First I want to thank you for your attention to the Arcus project.
+# Contributing to Arcus
 
-## How to contribute
+Thank you for your interest in Arcus! Here is how to get a change in, from the idea to the pull request.
 
-First you need an issue or a feature to add, you can search in the issues page of this repo and ask to take it, a maintainer will give it to you. Or you have encountered a problem and then you have to open an issue and tell in your message that you are ready to fix it yourself. Then you follow the steps:
+> [!IMPORTANT]
+> If you use AI, read the [AI policy](#ai-policy) before you open a pull request.
 
-Fork the repo and clone your fork:
+## 1. Start with an issue
 
-```bash
+- **You want to help:** look through the [open issues](https://github.com/dankdown10256/arcus/issues) and ask to take
+  one. A maintainer will assign it to you.
+- **You found a bug or have an idea:** open an issue, and say in it if you are ready to work on it yourself.
+
+For a bug, give your system, your version of Arcus, and the steps that lead to it.
+
+## 2. Get the code
+
+Fork the repo, then clone your fork:
+
+```sh
 git clone https://github.com/<you>/arcus
+cd arcus
 ```
 
-We use the conventional git rules so:
+The README explains [what you need to build Arcus](README.md#build-and-install),
+[how to run it without installing it](README.md#run-without-installing) and [where things are](README.md#the-code).
 
-Checkout on a new branch
+## 3. Make your change
 
-```bash
-git checkout -b <feat,chore,fix,...>/<explain-the-thing>
+Work on a new branch, named after what it does:
+
+```sh
+git checkout -b fix/sidebar-on-hover
 ```
 
-Then do your changes push it and open a pull request:
+Branches and commits start with the kind of change, as in
+[Conventional Commits](https://www.conventionalcommits.org):
 
-```bash
-git push origin main branch/name
+| Kind | For | Commit message |
+|---|---|---|
+| `feat` | Something new | `feat(android): add private tabs` |
+| `fix` | A bug | `fix(clipboard): make the copy buttons of websites work on Linux` |
+| `perf` | Something faster or lighter | `perf: put idle tabs in eco and use less memory` |
+| `chore` | The rest | `chore(readme): reorganize the readme` |
+
+Text shown in the interface is written in English in the code. Add its French translation in
+`crates/arcus-core/src/language.rs`. If you don't speak French, say so in the pull request.
+
+## 4. Open a pull request
+
+Try your change in Arcus, and run the tests:
+
+```sh
+cargo test -p arcus-core
 ```
 
-## AI Policy <- **IMPORTANT**
+Then push your branch and open a pull request on GitHub:
 
-Arcus is not an ANTI-AI project but is not a entirely vibe code and AI project, so I'll ask you to **tell us** in the commit message the model used (ne need to add Co-authored-by), we will ask you too to please review the code the AI make, if a maintainer see that you didn't review it or lied about not using AI. The pull request will be closed until you make a proper Pull Request folllowing these guidelines.
+```sh
+git push -u origin fix/sidebar-on-hover
+```
 
-### Thanks
+In the description, link the issue, explain what changes, and say which systems you tried it on. Add a screenshot if the
+interface changes.
 
-Good luck contributing  and thanks !
+## AI policy
+
+Arcus isn't against AI, but it isn't a vibe-coded project either. You can use AI if you follow two rules:
+
+1. **Say it.** Name the model you used in the commit message. You don't need a `Co-authored-by` line.
+2. **Review it.** Read and understand all the code it wrote before you open the pull request.
+
+If a maintainer sees that you didn't review the code, or that you hid the use of AI, the pull request will be closed
+until you make a proper one that follows these guidelines.
+
+---
+
+Good luck, and thanks for contributing!
