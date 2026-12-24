@@ -41,7 +41,7 @@ impl Search {
         let actions = View::row(context);
         whole.add(&actions, sized(FILL, WRAP).margins(12., 4., 12., 4.));
         let line = View::row(context);
-        let field = View::field(context, t("Search or Enter URL…"), 17., said.say(Scope::Always, Message::Enter));
+        let field = View::field(context, 17.,said.say(Scope::Always, Message::Enter));
         field.padding(20., 0., 20., 0.);
         line.add(&field, sized(0., FILL).weight(1.));
         whole.add(&line, sized(FILL, 54.).margins(12., 4., 12., 8.));
@@ -58,7 +58,7 @@ impl Search {
         self.whole.gradient(&look.0);
         self.line.ground(look.ink(0.1), 27.);
         self.field.text_color(look.ink(0.95));
-        self.field.hint_color(look.ink(0.45));
+        self.field.hint(t("Search or Enter URL…"), look.ink(0.45));
         self.field.set_text(url);
         self.whole.show(true);
         self.whole.alpha(0.);
@@ -124,7 +124,7 @@ impl Search {
 pub fn fits_a_phone(suggestion: &Suggestion) -> bool {
     use arcus_core::actions::Action::*;
     match suggestion.target {
-        Target::Run(action) => matches!(action, CloseTab | ReopenClosedTab | CopyUrl | Reload | GoBack | GoForward | PinTab | FavoriteTab | ClearToday | NewSpace | NextTheme),
+        Target::Run(action) => matches!(action, CloseTab | ReopenClosedTab | CopyUrl | Reload | GoBack | GoForward | PinTab | FavoriteTab | ClearToday | NewSpace | NextTheme | Settings),
         _ => true,
     }
 }

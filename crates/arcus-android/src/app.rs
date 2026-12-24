@@ -13,24 +13,25 @@ use arcus_core::{
     emoji,
     history::History,
     language::{self, t, t_with},
+    internal::{InternalPage, SettingsPage},
     model::{Extra, SidebarDocument},
     persistence::JsonFile,
-    search::SearchEngine,
     session::Session,
-    settings::{Change, SettingsFile},
+    settings::{Appearance, Change, SettingsFile},
     store::{Closed, Placement, Section, Store},
     suggestions::{self, Target},
-    theme::SpaceTheme,
+    theme::{Paint, SpaceTheme},
     typed_url,
 };
 use jni::objects::{JObject, JValue};
 
 use crate::{
-    java::{Object, call, call_static, get, log, text},
+    java::{self, Object, call, call_static, get, log, string, text},
     native::{Drag, Event, PageEvent},
     pages::{self, Pages},
     panel::Panel,
     search::{self, Search},
+    settings::{self, Choice, Facts, SettingsView},
     sheet::Sheet,
     view::{BOTTOM, FILL, Look, MIDDLE, SIDEWAYS, TOP, UP, View, WRAP, density, sized},
 };
@@ -83,8 +84,17 @@ pub enum Message {
     FolderMenu(Id),
     SpaceMenu(Id),
     MoveMenu(Id),
-    EngineMenu,
+    MainMenu,
     ColorMenu(Id),
+
+    // The settings
+    Settings(SettingsPage),
+    Choose(Choice),
+    Set(Change),
+    AskClearHistory,
+    ClearHistory,
+    CopyDetails,
+    Visit(String),
 
     // What is in them
     Do(Action),
@@ -104,7 +114,6 @@ pub enum Message {
     SpaceTheme(Id, SpaceTheme),
     AskDeleteSpace(Id),
     DeleteSpace(Id),
-    Engine(SearchEngine),
     OpenLink(String),
     CopyLink(String),
     ShareLink(String),
@@ -123,12 +132,13 @@ pub enum Scope {
     Search,
     Sheet,
     Question,
+    Settings,
 }
 
 /// The messages by number, since a number is all that goes through Java.
 #[derive(Default)]
 pub struct Said {
-    messages: [Vec<Message>; 6],
+    messages: [Vec<Message>; 7],
 }
 
 impl Said {
@@ -177,6 +187,7 @@ pub struct App {
     pages: Pages,
     said: Said,
 
+    system_language: String,
     system_dark: bool,
     look: Look,
     /// What the system's bars and the keyboard cover, in dp.
@@ -203,6 +214,9 @@ pub struct App {
     panel: Panel,
     search: Search,
     sheet: Sheet,
+    settings_view: SettingsView,
+    /// It is what the stage holds.
+    settings_shown: bool,
 }
 
 /// Stops the app when a file is there but can't be read: starting without it would save an empty one over it.
@@ -262,6 +276,7 @@ impl App {
         let search = Search::new(&main, &root, &mut said);
         let panel = Panel::new(&main, &root, &mut said);
         let sheet = Sheet::new(&main, &root, &mut said);
+        let settings_view = SettingsView::new(&main);
 
         let mut app = App {
             main,
@@ -274,6 +289,7 @@ impl App {
             save_is_due: false,
             pages: Pages::default(),
             said,
+            system_language: language.to_owned(),
             system_dark,
             look,
             top: 0.,
@@ -295,6 +311,8 @@ impl App {
             panel,
             search,
             sheet,
+            settings_view,
+            settings_shown: false,
         };
         app.paint();
         app.show_selected();
@@ -311,7 +329,7 @@ impl App {
             Event::Dark(dark) => {
                 self.system_dark = dark;
                 self.paint();
-                self.draw_panel();
+                self.refresh();
             }
             Event::Left => {
                 self.save();
@@ -397,9 +415,17 @@ impl App {
 
     // What is on the screen
 
+    fn is_dark(&self) -> bool {
+        self.settings.settings().website_appearance.forces_dark().unwrap_or(self.system_dark)
+    }
+
+    fn space_paint(&self) -> Paint {
+        self.store.focused_space().theme.paint_as(self.settings.settings().website_appearance.forces_dark(), self.system_dark)
+    }
+
     /// The colours of the space in front.
     fn paint(&mut self) {
-        self.look = Look(self.store.focused_space().theme.paint(self.system_dark));
+        self.look = Look(self.space_paint());
         let look = &self.look;
         self.root.gradient(&look.0);
         self.stage.clip(look.raised(), CORNERS);
@@ -444,6 +470,7 @@ impl App {
         let tab = self.store.selected();
         let url = tab.and_then(|tab| self.store.item(tab)).and_then(|item| item.tab()).map(|tab| tab.url.as_str()).unwrap_or_default();
         let shown = match typed_url::display_host(url) {
+            _ if InternalPage::parse(url).is_some() => t("Settings").to_owned(),
             Some(host) if url.starts_with("http://") => format!("{} · {host}", t("Not secure")),
             Some(host) => host,
             None => t("Search or Enter URL…").to_owned(),
@@ -467,8 +494,13 @@ impl App {
     /// Brings the selected tab's page to the front, loading it if it isn't.
     fn show_selected(&mut self) {
         let tab = self.store.selected();
+        if let Some((tab, page)) = tab.and_then(|tab| Some((tab, self.settings_page(tab)?))) {
+            self.show_settings(tab, page);
+            return;
+        }
         let still_there = tab.is_some_and(|tab| self.pages.is_loaded(tab));
         if tab != self.staged || !still_there {
+            self.settings_shown = false;
             if let Some(before) = self.staged.and_then(|before| self.pages.get(before)) {
                 pages::ask(&before.view, "onPause");
             }
@@ -491,6 +523,77 @@ impl App {
         self.draw_bar();
     }
 
+    /// The page of the settings that a tab shows, if it isn't a website.
+    fn settings_page(&self, tab: Id) -> Option<SettingsPage> {
+        settings::page_of(&self.store.item(tab)?.tab()?.url)
+    }
+
+    fn show_settings(&mut self, tab: Id, page: SettingsPage) {
+        if !self.settings_shown || self.staged != Some(tab) {
+            if let Some(before) = self.staged.and_then(|before| self.pages.get(before)) {
+                pages::ask(&before.view, "onPause");
+            }
+            self.stage.clear();
+            // The website it was on, if it had one.
+            self.pages.close(tab);
+            self.stage.add(&self.settings_view.whole, sized(FILL, FILL));
+            self.settings_shown = true;
+            self.staged = Some(tab);
+            self.bring_bar_back();
+        }
+        let settings = self.settings.settings();
+        let versions = self.versions();
+        let facts = Facts { store: &self.store, settings: &settings, visited: self.history.entries().len(), dark: self.is_dark(), versions: &versions };
+        self.settings_view.draw(&self.main, &self.look, &mut self.said, page, &facts);
+        self.draw_bar();
+    }
+
+    /// For "About", and for a bug report.
+    fn versions(&self) -> [(&'static str, String); 3] {
+        let words = |object: Option<JObject<'static>>| object.map(|object| string(&mut java::env(), &object.into())).unwrap_or_default();
+        let engine = words(get(&self.main, "engine", "()Ljava/lang/String;", &[]));
+        let android = words(Some(java::constant("android/os/Build$VERSION", "RELEASE", "Ljava/lang/String;")));
+        [("Version", env!("CARGO_PKG_VERSION").to_owned()), ("Chromium", engine), ("System", format!("Android {android}"))]
+    }
+
+    /// Goes to the space's tab for them, or opens one.
+    fn open_settings(&mut self, page: SettingsPage) {
+        let now = Timestamp::now();
+        let open = self.store.selected().filter(|&tab| self.settings_page(tab).is_some());
+        let open = open.or_else(|| self.store.tabs_in_focused_space().into_iter().find(|&tab| self.settings_page(tab).is_some()));
+        match open {
+            Some(tab) => {
+                self.store.note_url(tab, &page.url());
+                self.store.select(tab, now);
+            }
+            None => {
+                self.store.open_tab(&page.url(), Placement::Foreground, now);
+            }
+        }
+        self.close_panel();
+        self.refresh();
+    }
+
+    fn change(&mut self, change: Change) {
+        self.settings.change(change);
+        let settings = self.settings.settings();
+        match change {
+            Change::Language(language) => language::speak(&language.tag(&self.system_language)),
+            Change::Appearance(appearance) => {
+                // UiModeManager's numbers. The first one leaves it to the system.
+                let mode = match appearance {
+                    Appearance::Automatic => 0,
+                    Appearance::Light => 1,
+                    Appearance::Dark => 2,
+                };
+                call(&self.main, "theme", "(I)V", &[JValue::Int(mode)]);
+            }
+            _ => {}
+        }
+        self.store.set_settings(settings);
+        self.refresh();
+    }
+
     /// A space with no tab in front shows its name.
     fn draw_empty(&self) {
         let space = self.store.focused_space();
@@ -508,7 +611,7 @@ impl App {
 
     /// After anything that changes the tabs or the space.
     fn refresh(&mut self) {
-        if self.look.0 != self.store.focused_space().theme.paint(self.system_dark) {
+        if self.look.0 != self.space_paint() {
             self.paint();
             if self.staged.is_none() {
                 self.stage.clear();
@@ -685,8 +788,8 @@ impl App {
             self.close_panel();
         } else if let Some(page) = self.selected_page().filter(|page| pages::can_go_back(page)) {
             pages::ask(&page, "goBack");
-        } else if let Some(tab) = self.store.selected().filter(|&tab| self.was_opened_by_a_loaded_tab(tab)) {
-            // A tab that a link opened goes back to the page with the link.
+        } else if let Some(tab) = self.store.selected().filter(|&tab| self.settings_page(tab).is_some() || self.was_opened_by_a_loaded_tab(tab)) {
+            // The settings close, and a tab that a link opened goes back to the page with the link.
             self.close_tab(tab);
         } else {
             call(&self.main, "moveTaskToBack", "(Z)Z", &[true.into()]);
@@ -705,7 +808,8 @@ impl App {
     }
 
     fn url_of(&self, tab: Id) -> Option<String> {
-        self.store.item(tab).and_then(|item| item.tab()).map(|tab| tab.url.clone()).filter(|url| !url.is_empty() && url != "about:blank")
+        let url = self.store.item(tab).and_then(|item| item.tab()).map(|tab| tab.url.clone()).filter(|url| !url.is_empty() && url != "about:blank")?;
+        Some(InternalPage::parse(&url).map_or(url, InternalPage::address))
     }
 
     fn selected_url(&self) -> Option<String> {
@@ -739,9 +843,10 @@ impl App {
         self.search.close(&mut self.said);
         match self.store.selected().filter(|_| !new_tab) {
             Some(tab) => {
+                let was_loaded = self.pages.is_loaded(tab);
                 self.store.note_url(tab, url);
                 self.refresh();
-                if let Some(page) = self.selected_page() {
+                if let Some(page) = self.selected_page().filter(|_| was_loaded) {
                     pages::load(&page, url);
                 }
             }
@@ -907,6 +1012,7 @@ impl App {
             }
             (Action::ClearToday, ..) => self.hear(Message::ClearToday),
             (Action::NewSpace, ..) => self.hear(Message::NewSpace),
+            (Action::Settings, ..) => self.open_settings(SettingsPage::General),
             (Action::NextTheme, ..) => {
                 self.store.next_theme();
                 self.refresh();
@@ -973,7 +1079,7 @@ impl App {
 
     fn hear(&mut self, message: Message) {
         // Anything chosen in a menu closes it, unless it leads to another one.
-        let leads_on = matches!(message, Message::MoveMenu(_) | Message::EngineMenu | Message::ColorMenu(_) | Message::Save | Message::SheetClosed | Message::BarIsBack);
+        let leads_on = matches!(message, Message::MoveMenu(_) | Message::ColorMenu(_) | Message::Save | Message::SheetClosed | Message::BarIsBack);
         if self.sheet.open && !leads_on {
             self.sheet.close(&mut self.said);
         }
@@ -1043,17 +1149,40 @@ impl App {
                 let choices = spaces.map(|space| (format!("{} {}", space.emoji, space.title), Message::Move { tab, space: space.id })).collect();
                 self.menu(&t_with("Move to {}", "…"), choices);
             }
-            Message::EngineMenu => {
-                let current = self.settings.settings().search_engine;
-                let choices = SearchEngine::ALL.iter().map(|&engine| {
-                    let mark = if engine == current { "  ✓" } else { "" };
-                    (format!("{}{mark}", engine.label()), Message::Engine(engine))
-                });
-                self.menu(t("Search engine"), choices.collect());
+            Message::MainMenu => {
+                let choices = [
+                    ("Settings", Message::Settings(SettingsPage::General)),
+                    ("New Space", Message::NewSpace),
+                    ("Reopen Closed Tab", Message::Do(Action::ReopenClosedTab)),
+                ];
+                self.menu("Arcus", choices.map(|(name, message)| (t(name).to_owned(), message)).to_vec());
             }
             Message::ColorMenu(space) => {
-                self.sheet.show_colors(&self.main, &self.look, &mut self.said, t("Colors"), |theme| Message::SpaceTheme(space, theme), self.system_dark, self.bottom);
+                let dark = self.is_dark();
+                self.sheet.show_colors(&self.main, &self.look, &mut self.said, t("Colors"), |theme| Message::SpaceTheme(space, theme), dark, self.bottom);
             }
+
+            Message::Settings(page) => self.open_settings(page),
+            Message::Choose(choice) => {
+                let options = choice.options(&self.settings.settings()).into_iter();
+                let choices = options.map(|(change, name, chosen)| (format!("{}{}", t(name), if chosen { "  ✓" } else { "" }), Message::Set(change)));
+                self.menu(t(choice.title()), choices.collect());
+            }
+            Message::Set(change) => self.change(change),
+            Message::AskClearHistory => {
+                let detail = t("The search will no longer suggest the pages you visited. Open tabs stay.");
+                self.ask(t("Clear your history?"), detail, t("Clear"), Message::ClearHistory);
+            }
+            Message::ClearHistory => {
+                self.history.clear();
+                self.history_changed = true;
+                self.refresh();
+            }
+            Message::CopyDetails => {
+                let details: String = self.versions().iter().map(|(name, value)| format!("{name}: {value}\n")).collect();
+                self.copy(&details, "Copied the details");
+            }
+            Message::Visit(url) => self.open_tab(&url, Placement::Foreground),
 
             Message::Do(action) => self.act(action),
             Message::Share => {
@@ -1109,10 +1238,6 @@ impl App {
                 let gone = self.store.delete_space(space, now);
                 self.close_pages(gone);
             }
-            Message::Engine(engine) => {
-                self.settings.change(Change::SearchEngine(engine));
-                self.store.set_settings(self.settings.settings());
-            }
             Message::OpenLink(url) => {
                 if let Some(source) = self.store.selected() {
                     self.open_tab(&url, Placement::FromLink { source, background: false });
@@ -1161,9 +1286,6 @@ impl App {
             (t("Rename Space").to_owned(), Message::AskSpaceName(space)),
             (t("Emoji").to_owned(), Message::AskSpaceEmoji(space)),
             (t("Colors").to_owned(), Message::ColorMenu(space)),
-            (t("New Space").to_owned(), Message::NewSpace),
-            (t("Reopen Closed Tab").to_owned(), Message::Do(Action::ReopenClosedTab)),
-            (t("Search engine").to_owned(), Message::EngineMenu),
         ];
         if self.store.spaces().len() > 1 {
             choices.push((t("Delete Space").to_owned(), Message::AskDeleteSpace(space)));

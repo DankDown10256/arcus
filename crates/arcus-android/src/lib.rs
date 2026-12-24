@@ -9,5 +9,6 @@ mod native;
 mod pages;
 mod panel;
 mod search;
+mod settings;
 mod sheet;
 mod view;

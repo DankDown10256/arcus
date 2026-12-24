@@ -8,6 +8,30 @@ use crate::{
     view::{BOTTOM, DOWN, FILL, LEFT, Look, MIDDLE, View, WRAP, color, sized},
 };
 
+/// The colours a space can have, four in a row.
+pub fn swatches(context: &Object, said: &mut Said, scope: Scope, lines: &View, choose: impl Fn(SpaceTheme) -> Message, dark: bool) {
+    let themes: Vec<_> = [SpaceTheme::first_space()].into_iter().chain(SpaceTheme::presets()).collect();
+    for some in themes.chunks(4) {
+        let row = View::row(context);
+        for at in 0..4 {
+            let place = sized(0., 56.).weight(1.).margins(6., 6., 6., 6.);
+            let Some(theme) = some.get(at) else {
+                row.add(&View::frame(context), place);
+                continue;
+            };
+            let paint: Paint = theme.paint(dark);
+            let swatch = View::frame(context);
+            swatch.clip(color(paint.end, 1.), 16.);
+            let colors = View::frame(context);
+            colors.gradient(&paint);
+            swatch.add(&colors, sized(FILL, FILL));
+            swatch.on_tap(said.say(scope, choose(theme.clone())));
+            row.add(&swatch, place.at(MIDDLE));
+        }
+        lines.add(&row, sized(FILL, WRAP));
+    }
+}
+
 pub struct Sheet {
     whole: View,
     shade: View,
@@ -72,26 +96,7 @@ impl Sheet {
     pub fn show_colors(&mut self, context: &Object, look: &Look, said: &mut Said, title: &str, choose: impl Fn(SpaceTheme) -> Message, dark: bool, bottom: f32) {
         said.forget(Scope::Sheet);
         let lines = self.start(context, look, title, bottom);
-        let themes: Vec<_> = [SpaceTheme::first_space()].into_iter().chain(SpaceTheme::presets()).collect();
-        for some in themes.chunks(4) {
-            let row = View::row(context);
-            for at in 0..4 {
-                let place = sized(0., 56.).weight(1.).margins(6., 6., 6., 6.);
-                let Some(theme) = some.get(at) else {
-                    row.add(&View::frame(context), place);
-                    continue;
-                };
-                let paint: Paint = theme.paint(dark);
-                let swatch = View::frame(context);
-                swatch.clip(color(paint.end, 1.), 16.);
-                let colors = View::frame(context);
-                colors.gradient(&paint);
-                swatch.add(&colors, sized(FILL, FILL));
-                swatch.on_tap(said.say(Scope::Sheet, choose(theme.clone())));
-                row.add(&swatch, place.at(MIDDLE));
-            }
-            lines.add(&row, sized(FILL, WRAP));
-        }
+        swatches(context, said, Scope::Sheet, &lines, choose, dark);
         self.come_up();
     }
 

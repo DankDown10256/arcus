@@ -45,8 +45,7 @@ final class Page extends WebView {
         settings.setDisplayZoomControls(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        // Websites take a WebView for a page inside some app. This is a browser, and says it is Chrome for Android.
-        settings.setUserAgentString(settings.getUserAgentString().replace("; wv", "").replaceFirst("Version/[0-9.]+ ", ""));
+        Identity.tell(main, settings);
         // As on the computer: signing in with another site needs them.
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true);
 

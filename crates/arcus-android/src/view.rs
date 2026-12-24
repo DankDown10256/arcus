@@ -148,6 +148,16 @@ impl View {
         scroll
     }
 
+    pub fn scroll_across(context: &Object) -> View {
+        let scroll = Self::make(context, "android/widget/HorizontalScrollView", Kind::Frame);
+        call(&scroll.object, "setHorizontalScrollBarEnabled", "(Z)V", &[false.into()]);
+        scroll
+    }
+
+    pub fn scroll_to_top(&self) {
+        call(&self.object, "scrollTo", "(II)V", &[JValue::Int(0), JValue::Int(0)]);
+    }
+
     pub fn drag(context: &Object, what: i64, ways: i32) -> View {
         let class = format!("{PACKAGE}/Drag");
         let object = new(&class, "(Landroid/content/Context;JI)V", &[JValue::Object(context), JValue::Long(what), JValue::Int(ways)]);
@@ -177,6 +187,12 @@ impl View {
         view
     }
 
+    /// For a text that is read rather than recognised.
+    pub fn several_lines(self) -> View {
+        call(&self.object, "setMaxLines", "(I)V", &[JValue::Int(8)]);
+        self
+    }
+
     pub fn bold(self) -> View {
         let family = text("sans-serif-medium");
         let face = java::call_static("android/graphics/Typeface", "create", "(Ljava/lang/String;I)Landroid/graphics/Typeface;", &[JValue::Object(&family), JValue::Int(0)]);
@@ -187,7 +203,7 @@ impl View {
     }
 
     /// A line to type an address or a search in.
-    pub fn field(context: &Object, hint: &str, size: f32, what: i64) -> View {
+    pub fn field(context: &Object, size: f32, what: i64) -> View {
         const URI: i32 = 0x1 | 0x10;
         const GO: i32 = 2;
         const NO_EXTRACT: i32 = 0x1000_0000;
@@ -197,7 +213,6 @@ impl View {
         call(&view.object, "setImeOptions", "(I)V", &[JValue::Int(GO | NO_EXTRACT)]);
         call(&view.object, "setSelectAllOnFocus", "(Z)V", &[true.into()]);
         call(&view.object, "setBackground", "(Landroid/graphics/drawable/Drawable;)V", &[JValue::Object(&JObject::null())]);
-        call(&view.object, "setHint", "(Ljava/lang/CharSequence;)V", &[JValue::Object(&text(hint))]);
         view.text_size(size);
         let hear = hear(what);
         call(&view.object, "addTextChangedListener", "(Landroid/text/TextWatcher;)V", &[JValue::Object(&hear)]);
@@ -355,7 +370,9 @@ impl View {
         call(&self.object, "setTextColor", "(I)V", &[JValue::Int(ink)]);
     }
 
-    pub fn hint_color(&self, ink: i32) {
+    /// What an empty field says.
+    pub fn hint(&self, words: &str, ink: i32) {
+        call(&self.object, "setHint", "(Ljava/lang/CharSequence;)V", &[JValue::Object(&text(words))]);
         call(&self.object, "setHintTextColor", "(I)V", &[JValue::Int(ink)]);
     }
 

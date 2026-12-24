@@ -288,6 +288,11 @@ fn french(text: &str) -> Option<&'static str> {
         "The connection to {} isn't secure. The page was stopped." => "La connexion à {} n'est pas sécurisée. La page a été arrêtée.",
         "Delete {}?" => "Supprimer {} ?",
         "Its tabs go to the archive. Its folders are removed." => "Ses onglets vont dans l'archive. Ses dossiers sont supprimés.",
+        "1 page, kept on this phone." => "1 page, gardée sur ce téléphone.",
+        "{} pages, kept on this phone." => "{} pages, gardées sur ce téléphone.",
+        "The search will no longer suggest the pages you visited. Open tabs stay." => {
+            "La recherche ne proposera plus les pages visitées. Les onglets ouverts restent."
+        }
         "Stop asking for GNOME Keyring?" => "Ne plus demander GNOME Keyring ?",
         "Chromium will choose where its key goes, from the next start. If it chooses another place, sites will ask you to sign in again." => {
             "Chromium choisira où ranger sa clé, dès le prochain démarrage. S'il choisit un autre endroit, les sites vous demanderont de vous reconnecter."

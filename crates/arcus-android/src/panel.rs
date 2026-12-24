@@ -4,6 +4,7 @@ use std::path::Path;
 
 use arcus_core::{
     Id, favorites,
+    internal::InternalPage,
     language::t,
     model::SidebarItem,
     store::{Section, Store},
@@ -31,6 +32,9 @@ pub struct Panel {
 
 /// The website's picture, or its first letter until there is one.
 pub fn site_picture(context: &Object, look: &Look, cache: &Path, item: &SidebarItem, size: f32) -> View {
+    if item.tab().is_some_and(|tab| InternalPage::parse(&tab.url).is_some()) {
+        return View::symbol(context, "settings", look.ink(0.8));
+    }
     let host = item.tab().and_then(|tab| tab.favicon_key.clone()).unwrap_or_default();
     let is_plain = !host.is_empty() && host.chars().all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, '.' | '-'));
     let path = cache.join("icons").join(format!("{host}.png"));
@@ -84,7 +88,7 @@ impl Panel {
         self.spaces.clear();
         self.spaces.margins(0., 0., 0., bottom);
         self.spaces.padding(SIDE, 0., SIDE, 0.);
-        let more = draw.button("more", t("Rename Space"), Message::SpaceMenu(space.id));
+        let more = draw.button("more", t("Settings"), Message::MainMenu);
         self.spaces.add(&more, sized(46., 46.));
         let middle = View::row(context);
         middle.gravity(MIDDLE);

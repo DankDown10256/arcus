@@ -2,12 +2,15 @@ package io.github.dankdown10256.arcus;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.UiModeManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
@@ -16,6 +19,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebView;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import java.util.Locale;
@@ -183,6 +187,24 @@ public final class Main extends Activity {
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         dialog.show();
         field.requestFocus();
+    }
+
+    // Settings
+
+    /** Light or dark for the websites, which follow the app. Android keeps it. Before Android 12, they follow the system. */
+    void theme(int mode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getSystemService(UiModeManager.class).setApplicationNightMode(mode);
+        }
+    }
+
+    /** The version of the engine, or nothing when Android doesn't say. */
+    String engine() {
+        try {
+            return Identity.version(WebView.getCurrentWebViewPackage());
+        } catch (PackageManager.NameNotFoundException unknown) {
+            return "";
+        }
     }
 
     // Other apps
