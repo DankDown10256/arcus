@@ -266,6 +266,7 @@ fn french(text: &str) -> Option<&'static str> {
         "Copied the image" => "Image copiée",
         "The image couldn't be copied" => "Impossible de copier l'image",
         "The sidebar comes out at the left edge" => "La barre latérale apparaît au bord gauche",
+        "Sidebar hidden. Ctrl+S: show, Ctrl+Shift+S: on hover" => "Barre masquée. Ctrl+S : afficher, Ctrl+Maj+S : au survol",
         "This is your only space" => "C'est votre seul espace",
         "Restart Arcus for the change to apply" => "Redémarrez Arcus pour appliquer le changement",
 

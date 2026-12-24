@@ -1012,6 +1012,10 @@ impl Browser {
                 self.store.update_session(Session::toggle_sidebar);
                 self.sidebar_out = false;
                 self.changed(window, cx);
+                // Easily taken for the hover, which is one key away: this one doesn't come back by itself.
+                if self.store.session().sidebar() == SidebarMode::Hidden {
+                    self.show_toast(t("Sidebar hidden. Ctrl+S: show, Ctrl+Shift+S: on hover"), cx);
+                }
             }
             Action::ToggleSidebarOnHover => {
                 self.store.update_session(Session::toggle_sidebar_on_hover);
