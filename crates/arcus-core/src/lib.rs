@@ -5,6 +5,7 @@ pub mod actions;
 pub mod archive;
 pub mod bookmarks;
 pub mod close_successor;
+pub mod desktop_entry;
 pub mod downloads;
 pub mod emoji;
 pub mod extensions;

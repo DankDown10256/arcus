@@ -97,6 +97,7 @@ pub enum Message {
     Settings(SettingsPage),
     Choose(Choice),
     Set(Change),
+    MakeDefaultBrowser,
     AskClearHistory,
     ClearHistory,
     CopyDetails,
@@ -387,6 +388,12 @@ impl App {
                     call(&cookies, "flush", "()V", &[]);
                 }
             }
+            // The default browser can have changed meanwhile.
+            Event::Returned => {
+                if self.settings_shown {
+                    self.show_selected();
+                }
+            }
             Event::Back => self.back(),
             Event::Open(url) => {
                 self.close_everything();
@@ -665,7 +672,15 @@ impl App {
         }
         let settings = self.settings.settings();
         let versions = self.versions();
-        let facts = Facts { store: &self.store, settings: &settings, visited: self.history.entries().len(), dark: self.is_dark(), versions: &versions };
+        let is_default_browser = call(&self.main, "isDefaultBrowser", "()Z", &[]).and_then(|is| is.z().ok()).unwrap_or_default();
+        let facts = Facts {
+            store: &self.store,
+            settings: &settings,
+            visited: self.history.entries().len(),
+            is_default_browser,
+            dark: self.is_dark(),
+            versions: &versions,
+        };
         self.settings_view.draw(&self.main, &self.look, &mut self.said, page, &facts);
         self.draw_bar();
     }
@@ -1333,6 +1348,9 @@ impl App {
                 self.menu(t(choice.title()), choices.collect());
             }
             Message::Set(change) => self.change(change),
+            Message::MakeDefaultBrowser => {
+                call(&self.main, "makeDefaultBrowser", "()V", &[]);
+            }
             Message::AskClearHistory => {
                 let detail = t("The search will no longer suggest the pages you visited. Open tabs stay.");
                 self.ask(t("Clear your history?"), detail, t("Clear"), Message::ClearHistory);

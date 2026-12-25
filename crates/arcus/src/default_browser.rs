@@ -57,10 +57,12 @@ impl Browser {
 #[cfg(not(target_os = "windows"))]
 mod system {
     use std::{
-        env,
+        env, fs,
         path::PathBuf,
         process::{Command, Stdio},
     };
+
+    use arcus_core::desktop_entry;
 
     pub const DETAIL: &str = "Opens the links you click in other apps.";
     pub const CONFIRM: Option<&str> = None;
@@ -69,7 +71,8 @@ mod system {
     const LINKS: [&str; 2] = ["x-scheme-handler/http", "x-scheme-handler/https"];
 
     pub fn is_default() -> bool {
-        LINKS.iter().all(|kind| {
+        // With an entry to repair, the system can name Arcus and still not start it.
+        to_repair().is_none() && LINKS.iter().all(|kind| {
             let answer = Command::new("xdg-mime").args(["query", "default", kind]).stderr(Stdio::null()).output();
             answer.is_ok_and(|answer| String::from_utf8_lossy(&answer.stdout).trim() == ENTRY)
         })
@@ -79,12 +82,24 @@ mod system {
         if !has_entry() {
             return Err("Install Arcus first: it isn't in the applications menu");
         }
+        if let Some((entry, text)) = to_repair()
+            && let Err(error) = fs::write(&entry, text)
+        {
+            eprintln!("can't repair {}: {error}", entry.display());
+        }
         // It knows what each desktop needs. It refuses when `BROWSER` is set, which only some programs read.
         let _ = Command::new("xdg-settings").args(["set", "default-web-browser", ENTRY]).env_remove("BROWSER").status();
         if !is_default() {
             let _ = Command::new("xdg-mime").args(["default", ENTRY]).args(LINKS).status();
         }
         if is_default() { Ok(()) } else { Err("The default browser couldn't be changed") }
+    }
+
+    /// This user's entry and what it should be, if Arcus 1.9.1 or older was installed with one that xdg-utils can't read.
+    fn to_repair() -> Option<(PathBuf, String)> {
+        let entry = dirs::data_dir()?.join("applications").join(ENTRY);
+        let text = desktop_entry::repaired(&fs::read_to_string(&entry).ok()?)?;
+        Some((entry, text))
     }
 
     /// The system only knows a program by its entry.

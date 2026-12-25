@@ -81,6 +81,8 @@ pub struct Facts<'a> {
     pub store: &'a Store,
     pub settings: &'a Settings,
     pub visited: usize,
+    /// Android opens the links of other apps with Arcus.
+    pub is_default_browser: bool,
     /// What the space's colours are shown for.
     pub dark: bool,
     /// A name and a value, for "About".
@@ -196,6 +198,11 @@ impl Draw<'_> {
 
     fn general(&mut self, facts: &Facts) {
         let settings = facts.settings;
+        if facts.is_default_browser {
+            self.line(t("Default browser"), t("Arcus is the default"), None, None);
+        } else {
+            self.value(t("Default browser"), t("Opens the links you click in other apps."), t("Make Default"), Some(Message::MakeDefaultBrowser));
+        }
         self.choice(Choice::Language, "", settings);
         self.choice(Choice::Engine, t("Used when what you type isn't an address."), settings);
         self.choice(Choice::NewTabs, t("Where they go in Today."), settings);

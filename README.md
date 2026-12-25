@@ -42,6 +42,7 @@ It is a young browser, and it has been used more on Linux than on Windows. If so
 
 - Light or dark, search engine, language (English or French), and each space's name, emoji and colors
 - Bookmarks imported from Chrome, Chromium, Brave, Edge and Vivaldi, or from an HTML file
+- A button to make Arcus your default browser
 - Updates from inside Arcus
 
 ## Install

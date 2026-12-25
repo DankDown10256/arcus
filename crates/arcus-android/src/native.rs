@@ -24,6 +24,8 @@ pub enum Event {
     Dark(bool),
     /// Another app is in front.
     Left,
+    /// Arcus is in front again.
+    Returned,
     Back,
     Open(String),
     /// A number that `App::say` gave out.
@@ -123,6 +125,11 @@ extern "system" fn Java_io_github_dankdown10256_arcus_Native_dark(_: JNIEnv, _: 
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_dankdown10256_arcus_Native_left(_: JNIEnv, _: JClass) {
     send(Event::Left);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_dankdown10256_arcus_Native_returned(_: JNIEnv, _: JClass) {
+    send(Event::Returned);
 }
 
 #[unsafe(no_mangle)]

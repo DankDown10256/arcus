@@ -355,6 +355,8 @@ fn unpack(package: &Path, staging: &Path) -> Result<(), Failure> {
 /// Brings the menu entry and the icon up to date, if there is an entry for this very program.
 #[cfg(not(windows))]
 fn refresh_menu(app: &Path, data: &Path) -> io::Result<()> {
+    use crate::desktop_entry;
+
     let entry = data.join("applications/arcus.desktop");
     let program = app.join(PROGRAM).display().to_string();
     let Some(before) = fs::read_to_string(&entry).ok() else { return Ok(()) };
@@ -363,7 +365,8 @@ fn refresh_menu(app: &Path, data: &Path) -> io::Result<()> {
 
     let template = fs::read_to_string(app.join("arcus.desktop"))?;
     let lines: Vec<_> = template.lines().map(|line| if starts(&line) { exec } else { line }).collect();
-    fs::write(&entry, lines.join("\n") + "\n")?;
+    let after = lines.join("\n") + "\n";
+    fs::write(&entry, desktop_entry::repaired(&after).unwrap_or(after))?;
     let icons = data.join("icons/hicolor/scalable/apps");
     fs::create_dir_all(&icons)?;
     fs::copy(app.join("arcus.svg"), icons.join("arcus.svg"))?;
@@ -511,10 +514,12 @@ mod tests {
         refresh_menu(&app, &data).unwrap();
         assert!(fs::read_to_string(&entry).unwrap().contains("Icon=old"));
 
-        let exec = format!("Exec=\"{}\" %U", app.join(PROGRAM).display());
-        fs::write(&entry, format!("[Desktop Entry]\n{exec}\nIcon=old\n")).unwrap();
-        refresh_menu(&app, &data).unwrap();
-        assert_eq!(fs::read_to_string(&entry).unwrap(), format!("[Desktop Entry]\n{exec}\nIcon=arcus\n"));
+        let program = app.join(PROGRAM).display().to_string();
+        for exec in [format!("Exec={program} --a-switch %U"), format!("Exec=\"{program}\" --a-switch %U")] {
+            fs::write(&entry, format!("[Desktop Entry]\n{exec}\nIcon=old\n")).unwrap();
+            refresh_menu(&app, &data).unwrap();
+            assert_eq!(fs::read_to_string(&entry).unwrap(), format!("[Desktop Entry]\nExec={program} --a-switch %U\nIcon=arcus\n"));
+        }
         assert!(data.join("icons/hicolor/scalable/apps/arcus.svg").exists());
     }
 }

@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "arcus"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "arboard",
  "arcus-core",
@@ -279,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "arcus-android"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "arcus-core",
  "jni",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "arcus-core"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -7038,7 +7038,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "dirs",
 ]

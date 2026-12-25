@@ -3,6 +3,7 @@ package io.github.dankdown10256.arcus;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.UiModeManager;
+import android.app.role.RoleManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -12,7 +13,10 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.InputType;
+import android.util.Log;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -27,7 +31,9 @@ import java.util.Locale;
 /** The only screen. Android wants a class for it: everything it shows is made in Rust. */
 public final class Main extends Activity {
     private static final int PICK_FILES = 1;
+    private static final int BE_DEFAULT = 2;
 
+    private long askedToBeDefault;
     private ValueCallback<Uri[]> picking;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback leaveFullscreen;
@@ -96,6 +102,12 @@ public final class Main extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        Native.returned();
+    }
+
+    @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (fullscreen != null) {
@@ -127,6 +139,41 @@ public final class Main extends Activity {
         if (request == PICK_FILES && picking != null) {
             picking.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
             picking = null;
+        }
+        // Android stops showing its question once it was refused twice, and answers no by itself.
+        boolean byItself = SystemClock.elapsedRealtime() - askedToBeDefault < 500;
+        if (request == BE_DEFAULT && result != RESULT_OK && byItself) {
+            openDefaultApps();
+        }
+    }
+
+    // The default browser
+
+    boolean isDefaultBrowser() {
+        RoleManager roles = getSystemService(RoleManager.class);
+        return roles != null && roles.isRoleHeld(RoleManager.ROLE_BROWSER);
+    }
+
+    /** Only the person can choose it: this has Android ask. */
+    void makeDefaultBrowser() {
+        RoleManager roles = getSystemService(RoleManager.class);
+        if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_BROWSER)) {
+            askedToBeDefault = SystemClock.elapsedRealtime();
+            try {
+                startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_BROWSER), BE_DEFAULT);
+                return;
+            } catch (ActivityNotFoundException none) {
+                Log.w("Arcus", "Android can't ask about the default browser", none);
+            }
+        }
+        openDefaultApps();
+    }
+
+    private void openDefaultApps() {
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+        } catch (ActivityNotFoundException none) {
+            Log.w("Arcus", "this phone has no page for the default apps", none);
         }
     }
 

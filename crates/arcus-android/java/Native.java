@@ -38,6 +38,8 @@ final class Native {
 
     static native void left();
 
+    static native void returned();
+
     static native void back();
 
     static native void open(String url);

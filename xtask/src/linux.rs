@@ -146,10 +146,14 @@ impl Shortcuts {
     }
 }
 
-/// The menu may not have the same PATH as a terminal, so the entry names the program in full.
+/// The menu may not have the same PATH as a terminal, so the entry names the program in full. The quotes are only for a
+/// path that needs them: xdg-utils can't read them, and Arcus couldn't be the default browser.
 fn desktop_entry(template: &str, program: &Path) -> Option<String> {
     let line = "\nExec=arcus ";
-    template.contains(line).then(|| template.replace(line, &format!("\nExec=\"{}\" ", program.display())))
+    let program = program.display().to_string();
+    let is_plain = program.chars().all(|letter| letter.is_alphanumeric() || "/._-+".contains(letter));
+    let program = if is_plain { program } else { format!("\"{program}\"") };
+    template.contains(line).then(|| template.replace(line, &format!("\nExec={program} ")))
 }
 
 #[cfg(test)]
@@ -169,8 +173,9 @@ mod tests {
 
     #[test]
     fn the_menu_entry_names_the_installed_program() {
-        let entry = desktop_entry(include_str!("../../data/arcus.desktop"), Path::new("/home/me/.local/lib/arcus/arcus")).unwrap();
-        assert!(entry.contains("\nExec=\"/home/me/.local/lib/arcus/arcus\" %U\n"));
+        let entry = |program| desktop_entry(include_str!("../../data/arcus.desktop"), Path::new(program)).unwrap();
+        assert!(entry("/home/me/.local/lib/arcus/arcus").contains("\nExec=/home/me/.local/lib/arcus/arcus %U\n"));
+        assert!(entry("/home/my folder/arcus").contains("\nExec=\"/home/my folder/arcus\" %U\n"));
         assert!(desktop_entry("[Desktop Entry]\n", Path::new("/arcus")).is_none());
     }
 }
